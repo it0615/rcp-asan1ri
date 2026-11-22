@@ -1,0 +1,14 @@
+.DS_Store
+.env*
+.venv*/
+__pycache__/
+*.py[cod]
+output/
+data/
+vault/
+models/
+*.gguf
+*.npz
+*.sqlite*
+resident-archive.json
+resident-images/
