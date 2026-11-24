@@ -1,12 +1,40 @@
 # 아산1리 디지털 아카이브 챗봇
 
-5070 Ti에서 검증한 운영판의 챗봇 소스와 프로젝트 사이트에 적용할 사진 표시 패치를 관리합니다. 첫 스냅샷은 사진 표시를 개선한 f0f7da6a 기준입니다. 실행에 필요한 승인 자료와 미디어는 운영 번들에서 공급합니다.
+아산1리의 장소와 주민 기억을 찾아 소개하는 **아루·다온** 챗봇입니다. 공개용 공식 기록과 주민 구술에서 답변 근거를 찾고, 질문에 따라 인용 출처와 사진·지도 카드를 함께 제공합니다.
 
-## 프로젝트 사이트 사진 표시 수정
+[프로젝트 사이트](https://paiselab.com/RCP/chat-bot/) · [챗봇 직접 접속](https://paiselab-5070ti.tailfa1e69.ts.net:8443/asan/) · [아키텍처](docs/architecture.md) · [실행·운영](docs/runbook.md) · [변경 이력](CHANGELOG.md)
 
-별도로 배포하는 프로젝트 사이트 저장소에서 patches/project-chat-photo-fit.patch를 적용합니다. 패치는 게시 경로의 루트인 RCP/ 기준입니다. 이 경로가 public/ 아래에 있는 저장소라면 아래 명령에 --directory=public을 추가합니다.
+## 질문과 후속 대화
 
-    git apply --check /path/to/rcp-asan1ri-chatbot/patches/project-chat-photo-fit.patch
-    git apply /path/to/rcp-asan1ri-chatbot/patches/project-chat-photo-fit.patch
+1. “아산향교에서 대성전이랑 명륜당은 각각 어디에 쓰였어요?”
+2. “이번엔 여민루 얘기해 줘. 사진이랑 위치 지도도 같이 보여 줘.”
+3. “거기 주민들은 또 어떤 일을 기억해?”
 
-게시한 뒤 “여민루 사진이랑 위치 지도 둘 다 보여 주세요”로 모바일·PC에서 확인합니다. 기록팀 사진은 1067×1600의 비율을 유지하며 대화창 높이에 맞춰 줄어듭니다. 지도는 기존 방식으로 표시됩니다.
+첫 답변에서는 같은 장소 안의 건물과 근거가 구분되는지, 두 번째부터는 장소가 여민루로 바뀌는지 확인할 수 있습니다. 사진과 지도 카드는 자료가 연결되어 있을 때 표시됩니다.
+
+## 개발 시작
+
+테스트는 Python 3.11 환경에서 실행할 수 있습니다. 모델이나 운영 자료를 준비하기 전에 질문 분해, 장소 전환, 출력 형식, 출처 연결을 검사할 수 있습니다.
+
+~~~sh
+git clone https://github.com/it0615/rcp-asan1ri-chatbot.git
+cd rcp-asan1ri-chatbot
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q -p no:cacheprovider tests
+~~~
+
+Windows에서는 가상환경 Python 경로로 `.venv\Scripts\python.exe`를 사용합니다. 화면과 모델까지 함께 실행하려면 승인된 운영 번들과 로컬 llama.cpp가 필요합니다. [실행·운영 가이드](docs/runbook.md)
+
+## 저장소 구조
+
+| 경로 | 역할 |
+| --- | --- |
+| [tools/persona_chat/](tools/persona_chat/) | FastAPI 진입점, 질문 해석, 그래프 검색, 근거 검증, 대화 상태 |
+| [tools/persona_chat/public_static/](tools/persona_chat/public_static/) | 챗봇 직접 접속 화면의 HTML·CSS·JavaScript |
+| [tests/](tests/) | 합성 자료를 쓰는 질문·근거·형식 검증 |
+| [patches/](patches/) | 별도 프로젝트 사이트에 적용할 사진 표시 패치 |
+| [docs/](docs/) | 코드 구조, 운영 번들, 배포 검증 |
+| [.github/](.github/) | 자동 검사와 이슈·PR 템플릿 |
+
+이 비공개 저장소에는 챗봇 코드와 검증 자료를 둡니다. 원본 인터뷰, 동의서, 모델 가중치, 운영용 아카이브와 미디어는 승인된 별도 경로에서 관리합니다. 변경 제안과 재현 기록은 [개발 가이드](CONTRIBUTING.md)를 따릅니다.

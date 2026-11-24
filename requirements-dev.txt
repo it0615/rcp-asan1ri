@@ -1,0 +1,2 @@
+# These unit tests use only released modules, standard library, and pytest.
+pytest==9.1.1

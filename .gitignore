@@ -12,3 +12,11 @@ models/
 *.sqlite*
 resident-archive.json
 resident-images/
+public-sources.json
+public-knowledge-graph.json
+public-knowledge-places.json
+tools/persona_chat/public_static/images/
+tools/persona_chat/public_static/maps/
+tools/persona_chat/public_static/aru*.webp
+tools/persona_chat/public_static/daon*.webp
+tools/persona_chat/public_static/memory-seal.svg
