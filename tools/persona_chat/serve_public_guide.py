@@ -3,11 +3,13 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import secrets
-from threading import Event
+from threading import Event, Lock
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -20,13 +22,13 @@ from .dialogue import DialogueStore, PUBLIC_TURN_SOURCE_LIMIT
 from .llama_cpp_generation import LlamaCppGenerator, REQUEST_DISCONNECTED, RequestDisconnected
 from .openai_generation import _unique
 from .public_archive import ResidentArchive
+from .public_artifact_router import artifact_candidate, route_public_artifact
 from .public_formats import format_reply
 from .public_guide import PERSONA_NAMES, PublicCatalog, PublicGuide
 from .public_intent import PublicIntentRouter
 from .public_knowledge_graph import PublicKnowledgeGraph
 from .public_media import MAP_ASSET, citations_for, project_photo_citation, referring_to_previous_answer
 from .public_ontology import PHOTO_FILES, PublicOntology
-from .public_personas import PERSONA_IDS
 from .public_planner_context import PublicPlannerContext
 from .public_presentation import PublicPresentation
 from .public_project_book import BOOK_SOURCES
@@ -36,13 +38,6 @@ from .public_stories import story_intent
 
 
 STATIC = Path(__file__).parent / 'public_static'
-GUIDE_ASSETS = {'guide.css': 'text/css', 'guide.js': 'text/javascript',
-                'aru.webp': 'image/webp', 'daon.webp': 'image/webp', 'memory-seal.svg': 'image/svg+xml',
-                'aru-thinking.webp': 'image/webp', 'daon-thinking.webp': 'image/webp',
-                'aru-explaining.webp': 'image/webp', 'daon-explaining.webp': 'image/webp'}
-RCP_ORIGIN = 'https://paiselab.com'
-CHAT_PATH = '/asan/api/chat'
-CLIENT_SESSION = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 SESSION_COOKIE = 'asan_guide_session'
 MAX_CHAT_REQUEST_BYTES = 12_288
 MODEL_CHAT_SLOTS = 2
@@ -91,7 +86,7 @@ class _ChatQueue:
 async def _read_chat(request):
     host = request.headers.get('host')
     origin = request.headers.get('origin')
-    if origin and origin not in (RCP_ORIGIN, f'https://{host}', f'http://{host}'):
+    if origin and origin not in (f'https://{host}', f'http://{host}'):
         raise HTTPException(403)
     if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
         raise HTTPException(415)
@@ -104,14 +99,11 @@ async def _read_chat(request):
         obj = json.loads(body, object_pairs_hook=_unique)
         message, persona = obj['message'], obj['persona']
         token = obj.get('context_token')
-        client_session = obj.get('client_session') if origin == RCP_ORIGIN else None
         if (not isinstance(message, str) or not 0 < len(message.strip()) <= 1000
-                or not isinstance(persona, str) or persona not in PERSONA_IDS
-                or (client_session is not None and (not isinstance(client_session, str)
-                                                    or not CLIENT_SESSION.fullmatch(client_session)))
+                or not isinstance(persona, str) or persona not in PERSONA_NAMES
                 or (token is not None and (not isinstance(token, str) or len(token) > 256))):
             raise ValueError()
-        return message.strip(), PERSONA_IDS[persona], token, client_session
+        return message.strip(), persona, token
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise HTTPException(400) from None
 
@@ -125,7 +117,8 @@ async def _watch_disconnect(request, disconnected):
 
 def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'localhost'),
                         secure_cookie=True, intent_router=None, resident_archive=None,
-                        knowledge_graph=None, graph_place_names=(), question_planning='rules', semantic_index=None):
+                        knowledge_graph=None, graph_place_names=(), question_planning='rules', semantic_index=None,
+                        contract_trace=None):
     archive_places = ((*resident_archive.place_names.values(),
                        *(row['place'] for row in resident_archive.photo_files.values())) if resident_archive else ())
     graph_places = knowledge_graph.places.values() if knowledge_graph else ()
@@ -140,7 +133,12 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
                              for row in knowledge_graph.statements.values()) if knowledge_graph else 0
     presentation = PublicPresentation(guide, ontology)
     planner = None
-    if question_planning != 'rules' and intent_router:
+    artifact_enabled = question_planning == 'artifact'
+    contract_enabled = question_planning == 'contract'
+    if contract_enabled and not intent_router:
+        intent_router = PublicIntentRouter(generator)
+        guide.intent_router = intent_router
+    if question_planning in ('context', 'hybrid', 'artifact') and intent_router:
         context = PublicPlannerContext(ontology, catalog, resident_archive)
         planner = PublicQuestionModel(guide._generate, context)
     dialogue = DialogueStore(secrets.token_hex(32), ttl_seconds=1800, track_focus=True)
@@ -163,14 +161,6 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
     @app.middleware('http')
     async def secure_headers(request, call_next):
         response = await call_next(request)
-        if request.url.path == CHAT_PATH and request.method in ('POST', 'OPTIONS'):
-            response.headers.add_vary_header('Origin')
-            if request.method == 'OPTIONS':
-                response.headers.add_vary_header('Access-Control-Request-Method')
-                response.headers.add_vary_header('Access-Control-Request-Headers')
-            if (request.headers.get('origin') == RCP_ORIGIN
-                    and (request.method == 'POST' or response.status_code == 204)):
-                response.headers['Access-Control-Allow-Origin'] = RCP_ORIGIN
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer'
@@ -196,10 +186,16 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
                   'ontology': {'mode': ontology.semantics, 'places': len(ontology.places),
                                'relations': len(ontology.relations), 'map_points': len(ontology.map_points),
                                'photos': len(ontology.photos), 'output_planning': presentation.planner_mode}}
+        if contract_enabled:
+            status['ontology']['output_planning'] = 'public_evidence_contract_v2'
+            status['question_planning'] = {'mode': 'verified_request_then_retrieval',
+                                           'semantic_retrieval': semantic_index is not None}
         if planner:
             status['ontology']['output_planning'] = f'reply_context_v31_{question_planning}'
             status['question_planning'] = {'mode': 'local_model_with_public_candidates',
                                            'semantic_retrieval': semantic_index is not None}
+        if artifact_enabled:
+            status['ontology']['output_planning'] = 'public_archive_conversion_v1_context'
         if graph := getattr(catalog, 'graph', None):
             status['retrieval'] = {'mode': 'sqlite_graphrag', 'nodes': graph.node_count,
                                    'edges': graph.edge_count}
@@ -210,6 +206,59 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
                                              additional_places=len(ontology.graph_only_places),
                                              catalog_statements=catalog_statements)
         return status
+
+    def answer_contract(message, persona, previous):
+        from .public_contract_runtime import run_public_contract
+
+        trace_id = secrets.token_hex(12)
+        question_digest = sha256(message.encode()).hexdigest()
+
+        def trace(stage, data):
+            contract_trace({'trace_id': trace_id, 'question_sha256': question_digest,
+                            'persona': persona, 'stage': stage, 'data': data})
+
+        def delegate():
+            if intro := guide._intro_reply(message, persona, ''):
+                return intro
+            scope = intent_router.assess(message)
+            _, _, result = guide._apply_scope(message, persona, previous, scope)
+            return result
+
+        if scope := assess_scope(message):
+            allowed, _, restricted = guide._apply_scope(message, persona, previous, scope)
+            if restricted is not None:
+                if contract_trace:
+                    trace('restricted', {'status': restricted['status']})
+                return message, restricted
+            if allowed:
+                return message, run_public_contract(guide, allowed, persona, previous,
+                                                     trace=trace if contract_trace else None, delegate=delegate)
+        return message, run_public_contract(guide, message, persona, previous,
+                                             trace=trace if contract_trace else None, delegate=delegate)
+
+    def answer_artifact(original, message, persona, previous, plan, compose, interpret):
+        resolved = message
+
+        def lookup():
+            nonlocal resolved
+            if interpret:
+                resolved, result = answer_planned(message, persona, previous, plan, compose)
+            else:
+                options = {'compose': compose} if compose else {}
+                resolved, result = guide.answer_request(message, persona, previous, **options)
+            return result
+
+        trace_id = secrets.token_hex(12)
+        digest = sha256(original.encode()).hexdigest()
+
+        def trace(stage, data):
+            contract_trace({'trace_id': trace_id, 'question_sha256': digest,
+                            'persona': persona, 'stage': stage, 'data': data})
+
+        result = route_public_artifact(guide, original, previous, lookup, trace=trace if contract_trace else None)
+        if contract_trace:
+            result = dict(result, _artifact_trace={'trace_id': trace_id, 'question_sha256': digest, 'persona': persona})
+        return resolved, result
 
     def answer_planned(message, persona, previous, plan, compose):
         with intent_router.reuse_classification():
@@ -274,9 +323,9 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
 
     @app.get('/asan/guide-assets/{name}')
     def asset(name: str):
-        if name not in GUIDE_ASSETS:
+        if name not in ('guide.css', 'guide.js'):
             raise HTTPException(404)
-        return FileResponse(STATIC / name, media_type=GUIDE_ASSETS[name])
+        return FileResponse(STATIC / name)
 
     @app.get('/asan/maps/{name}')
     def map_asset(name: str):
@@ -298,42 +347,27 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
             raise HTTPException(404)
         return resident_archive.evidence_html(resident_archive.records[ident])
 
-    @app.options(CHAT_PATH)
-    def preflight(request: Request):
-        headers = request.headers.get('access-control-request-headers', '')
-        requested = {name.strip().lower() for name in headers.split(',') if name.strip()}
-        if (request.headers.get('origin') != RCP_ORIGIN
-                or request.headers.get('access-control-request-method') != 'POST'
-                or requested - {'content-type'}):
-            raise HTTPException(403)
-        return Response(status_code=204, headers={
-            'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type',
-            'Access-Control-Max-Age': '600',
-        })
-
-    @app.post(CHAT_PATH)
+    @app.post('/asan/api/chat')
     async def chat(request: Request, response: Response):
         try:
-            message, persona, token, client_session = await _read_chat(request)
+            message, persona, token = await _read_chat(request)
         except ClientDisconnect:
             return Response(status_code=204)
-        cross_origin = request.headers.get('origin') == RCP_ORIGIN
-        if cross_origin:
-            # RCP browsers keep this separate from the signed context token in tab memory.
-            session = 'rcp:' + (client_session or secrets.token_urlsafe(32))
-        else:
-            session = request.cookies.get(SESSION_COOKIE, '')
-            if len(session) != 43:
-                session = secrets.token_urlsafe(32)
+        session = request.cookies.get(SESSION_COOKIE, '')
+        if not session or len(session) != 43:
+            session = secrets.token_urlsafe(32)
         previous = dialogue.read(token, session, persona)
         if previous is None:
             token = None
         original = message
-        message = guide.resume_visit(guide.active_question(message), previous)
+        if not contract_enabled:
+            message = guide.resume_visit(guide.active_question(message), previous)
         plan = presentation.plan(message, previous)
         fmt = plan.format
         restricted = assess_scope(original)
-        reformat = bool(fmt and not restricted and referring_to_previous_answer(message))
+        artifact_request = artifact_enabled and artifact_candidate(original)
+        route_artifact = artifact_request and not restricted
+        reformat = bool(not contract_enabled and not artifact_request and fmt and not restricted and referring_to_previous_answer(message))
         compose = presentation.compose if presentation.should_consider(plan) else None
         interpret = bool(planner and not restricted and not reformat
                          and (should_bind_archive(original, previous)
@@ -366,11 +400,11 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
             else:
                 result = {'status': 'clarification', 'message': '어떤 내용을 정리할까요? 먼저 궁금한 내용을 물어봐 주세요.',
                           'sources': [], 'retrieved_source_ids': []}
-        if result is None and compose and not plan.explanation and not intent_router:
+        if not contract_enabled and result is None and compose and not plan.explanation and not intent_router:
             result = compose(message, persona, previous, plan=plan)
-        if result is None and previous and not compose and not fmt and not restricted:
+        if not route_artifact and not contract_enabled and result is None and previous and not compose and not fmt and not restricted:
             result = guide.signed_record_boundary(message, previous)
-        if result is None and not compose and not interpret:
+        if not route_artifact and not contract_enabled and result is None and not compose and not interpret:
             message, scope_note, result = guide.prepare_answer(message, persona, previous)
         if result is None:
             turn = model_queue.reserve(session)
@@ -392,7 +426,12 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
                 wait_ms = (clock() - enqueued) * 1000 if was_queued else 0
                 marker = REQUEST_DISCONNECTED.set(disconnected)
                 try:
-                    if interpret:
+                    if contract_enabled:
+                        task = run_in_threadpool(answer_contract, original, persona, previous)
+                    elif route_artifact:
+                        task = run_in_threadpool(answer_artifact, original, message, persona, previous,
+                                                 plan, compose, interpret)
+                    elif interpret:
                         task = run_in_threadpool(answer_planned, message, persona, previous, plan, compose)
                     else:
                         options = {'compose': compose} if compose else {}
@@ -427,13 +466,15 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
                 return Response(status_code=204)
         if message != original:
             fmt = presentation.plan(message, previous).format or fmt
+        artifact_trace = result.pop('_artifact_trace', None)
         fmt = result.pop('_format', fmt)
         if not isinstance(result.get('message'), str) or not result['message'].strip():
             # The signed dialogue cannot store an empty answer.
             result = guide._result('unknown', '공개 자료에서 그 내용을 확인하기 어려워요.')
-        result = guide.enforce_source_limit(original, result)
+        if not contract_enabled:
+            result = guide.enforce_source_limit(original, result)
         result.pop('_body_source_ids', None)
-        if fmt and (card := format_reply(result, fmt)):
+        if not artifact_request and not contract_enabled and fmt and (card := format_reply(result, fmt)):
             result.setdefault('cards', []).append(card)
         table = result.pop('_table', None)
         recorded_story_question = result.pop('_recorded_story_question', False) and not restricted
@@ -443,7 +484,18 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
             place_ids = resolved
         prior_places = guide.prior_places(previous)
         has_media = plan.media or any(card.get('type') in ('image', 'map') for card in result.get('cards', ()))
-        if result['status'] == 'answer' and not reformat:
+        snapshot_only = result.pop('_artifact_snapshot_only', False)
+        artifact_failed = result.pop('_artifact_failed', False) is True and route_artifact
+        if artifact_failed:
+            token = dialogue.append(session, persona, token, original, result['message'][:1200], [],
+                                    contract_status=result['status'], contract_snapshot_only=True)
+        elif contract_enabled:
+            items = result.pop('_contract_saved_items', ())
+            ids = [source['id'] for source in result['sources'][:PUBLIC_TURN_SOURCE_LIMIT]]
+            token = dialogue.append(session, persona, token, original, result['message'][:1200], ids,
+                                    place_ids=tuple(place_ids)[:16] if not restricted else (),
+                                    contract_status=result['status'], contract_items=items)
+        elif result['status'] == 'answer' and not reformat and not snapshot_only:
             used = result['sources'][:PUBLIC_TURN_SOURCE_LIMIT]
             ids = [source['id'] for source in used]
             subject_ids = [source['id'] for source in used if source.get('kind') != 'archive_example']
@@ -485,16 +537,30 @@ def create_public_guide(catalog, generator, *, allowed_hosts=('127.0.0.1', 'loca
                 ]
             if table:
                 options['answer_table'] = table
+            if artifact_enabled:
+                options['contract_status'] = result['status']
+                options['contract_items'] = result.pop('_contract_saved_items', ())
             token = dialogue.append(session, persona, token, message, result['message'][:1200], ids, **options)
         elif (result['status'] == 'unknown' and len(place_ids) == 1 and not restricted and not recorded_story_question
               and place_ids != prior_places):
             token = dialogue.append(session, persona, token, message, result['message'][:1200], [],
-                                    reset_memory=True, place_ids=place_ids)
+                                    reset_memory=True, place_ids=place_ids,
+                                    contract_status=result['status'] if artifact_enabled else None)
+        elif artifact_enabled:
+            items = result.pop('_contract_saved_items', ())
+            ids = [source['id'] for source in result['sources'][:PUBLIC_TURN_SOURCE_LIMIT]]
+            token = dialogue.append(session, persona, token, original, result['message'][:1200], ids,
+                                    contract_status=result['status'], contract_items=items,
+                                    contract_snapshot_only=True)
+        if artifact_trace:
+            contract_trace(dict(artifact_trace, stage='artifact.response', data={
+                'status': result['status'], 'sources': [item['id'] for item in result['sources']],
+                'artifacts': [item for item in result.get('cards', ()) if item['type'] in ('download', 'list', 'table')],
+            }))
         result['context_token'] = token
         result['generation'] = {'provider': 'local', 'requested_model': generator.model}
-        if not cross_origin:
-            response.set_cookie(SESSION_COOKIE, session, httponly=True, secure=secure_cookie,
-                                samesite='strict', path='/asan/', max_age=1800)
+        response.set_cookie(SESSION_COOKIE, session, httponly=True, secure=secure_cookie,
+                            samesite='strict', path='/asan/', max_age=1800)
         return result
 
     return app
@@ -532,7 +598,9 @@ def main():
     parser.add_argument('--model-port', type=int, required=True)
     parser.add_argument('--port', type=int, default=8820)
     parser.add_argument('--public-host')
-    parser.add_argument('--question-planning', choices=('rules', 'context', 'hybrid'), default='context')
+    parser.add_argument('--question-planning', choices=('rules', 'context', 'hybrid', 'contract', 'artifact'),
+                        default='context')
+    parser.add_argument('--contract-trace', type=Path)
     parser.add_argument('--embedding-port', type=int)
     args = parser.parse_args()
     hosts = ['127.0.0.1', 'localhost']
@@ -553,12 +621,25 @@ def main():
         semantic_index = PublicSemanticIndex.load(args.catalog.with_name('public-semantic.npz'),
                                                   public_documents(catalog, resident_archive),
                                                   LlamaCppEmbedding(args.embedding_port))
+    trace = None
+    if args.contract_trace:
+        if args.public_host or args.question_planning not in ('contract', 'artifact'):
+            parser.error('contract traces require a loopback contract experiment')
+        try:
+            os.close(os.open(args.contract_trace, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except OSError as exc:
+            parser.error(f'cannot create the trace file: {exc}')
+        trace_lock = Lock()
+
+        def trace(event):
+            with trace_lock, args.contract_trace.open('a', encoding='utf-8') as handle:
+                handle.write(json.dumps(event, ensure_ascii=False) + '\n')
     generator = LlamaCppGenerator({'port': args.model_port, 'model': args.model})
     app = create_public_guide(catalog, generator, allowed_hosts=hosts,
                               secure_cookie=bool(args.public_host), intent_router=PublicIntentRouter(generator),
                               resident_archive=resident_archive, knowledge_graph=knowledge_graph,
                               graph_place_names=graph_place_names, question_planning=args.question_planning,
-                              semantic_index=semantic_index)
+                              semantic_index=semantic_index, contract_trace=trace)
     uvicorn.run(app, host='127.0.0.1', port=args.port, access_log=False, proxy_headers=False)
 
 

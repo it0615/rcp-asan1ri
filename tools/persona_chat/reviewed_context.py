@@ -2,7 +2,6 @@
 import json
 import re
 from .memory_answer import MemoryAnswerError,memory_subject_context
-from .public_personas import PERSONA_NAME
 from .semantic import GPU_LOCK
 
 
@@ -34,14 +33,14 @@ def requires_reality_answer(current):
     """Recognize explicit addressee identity questions without routing source questions."""
     if not isinstance(current,str):return False
     text=re.sub(r"""“[^”]*”|"[^"\n]*"|‘[^’]*’|'[^'\n]*'""",lambda m:' '*len(m.group()),current)
-    subject=rf'(?<![가-힣A-Za-z0-9])(?:당신|너|네가|넌|{PERSONA_NAME}|그대|안내자)(?:께서는|은|는|이|가)?'
+    subject=r'(?<![가-힣A-Za-z0-9])(?:당신|너|네가|넌|도윤|서연|그대|안내자)(?:께서는|은|는|이|가)?'
     person=r'(?:원래\s*화자|주민|사람|목격자|화자|당사자|본인|인물|분)'
     predicate=r'(?:이신가요|인가요|입니까|이세요|이에요|예요|인가|이야|인지)'
     direct=r'(?:실제|진짜)\s*(?:(?:이\s*)?마을\s*|사건의\s*|녹음의\s*)?'+person
     recorded=(r'(?:(?:실제|진짜)\s*)?(?:녹음|인터뷰|면담|구술)(?:에서|에|속에서|속에)\s*'
               r'(?:직접\s*)?(?:나온|출연한|말한|발언한|이야기한)\s*(?:(?:실제|진짜)\s*)?'+person)
     pattern=subject+r'\s*(?:정말\s*)?(?:'+direct+'|'+recorded+r')\s*'+predicate+r'(?=$|[\s?？.!，,])'
-    reverse=r'(?:'+direct+'|'+recorded+rf')(?:이|가)\s*(?:당신|너|{PERSONA_NAME}|그대|안내자)\s*'+predicate+r'(?=$|[\s?？.!，,])'
+    reverse=r'(?:'+direct+'|'+recorded+r')(?:이|가)\s*(?:당신|너|도윤|서연|그대|안내자)\s*'+predicate+r'(?=$|[\s?？.!，,])'
     source_frame=r'(?:(?:책|기록|원문|녹음|인터뷰|면담)(?:의|에서|\s*속(?:의|에)?)\s*)?'
     proper_name=r'(?:[가-힣]{2,8}(?:\s*씨)?|[A-Za-z]+(?:\s+[A-Za-z]+){0,2})'
     named=(subject+r'\s*'+source_frame+r'(?:실제|진짜)\s*'+proper_name+r'\s*본인\s*'+predicate+

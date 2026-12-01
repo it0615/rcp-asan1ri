@@ -11,6 +11,8 @@ from collections import OrderedDict
 
 _STORY_TURN_LIMIT = 16
 _ARCHIVE_TURN_LIMIT = 16
+_CONTRACT_TURN_LIMIT = 24
+_CONTRACT_STATUSES = frozenset(("answer", "unknown", "clarification", "greeting", "identity", "out_of_scope"))
 _ARCHIVE_ITEM_LIMIT = 8
 PUBLIC_TURN_SOURCE_LIMIT = 24
 _TABLE_ROW_LIMIT = 32
@@ -73,6 +75,41 @@ def _answer_metadata(items, table, permitted):
             result['answer_table'] = {'columns': list(columns), 'rows': [list(row) for row in rows],
                                       'row_source_ids': sources}
     return result
+
+
+def _contract_item(item, permitted):
+    if not isinstance(item, dict):
+        return None
+    label, text, proof = (item.get(key) for key in ('label', 'text', 'proof'))
+    refs = _approved_ids(item.get('source_ids'), permitted)
+    if (not isinstance(label, str) or len(label) > 120 or not isinstance(text, str)
+            or not 1 <= len(text) <= 1200 or not refs or not isinstance(proof, list)
+            or not 1 <= len(proof) <= PUBLIC_TURN_SOURCE_LIMIT):
+        return None
+    if any(not isinstance(entry, dict) or entry.get('source_id') not in refs
+           or not isinstance(entry.get('quote'), str) or not 1 <= len(entry['quote']) <= 1000
+           for entry in proof):
+        return None
+    if {entry['source_id'] for entry in proof} != set(refs):
+        return None
+    return {'label': label, 'text': text, 'source_ids': refs,
+            'proof': [{key: entry[key] for key in ('source_id', 'quote')} for entry in proof]}
+
+
+def _contract_history(previous, turn, status, items):
+    earlier = (previous or {}).get('contract_turns', ())
+    ordinal = earlier[-1]['ordinal'] + 1 if earlier else 1
+    entry = dict(turn, ordinal=ordinal, status=status)
+    if items and status == 'answer':
+        safe = [_contract_item(item, turn['memory_ids']) for item in items]
+        if len(safe) <= _ARCHIVE_ITEM_LIMIT and all(safe):
+            entry['contract_items'] = safe
+            entry['archive_items'] = [
+                {key: item[key] for key in ('label', 'text', 'source_ids')} for item in safe
+            ]
+    if not earlier:
+        return [entry]
+    return [earlier[0], *[*earlier[1:], entry][1 - _CONTRACT_TURN_LIMIT:]]
 
 
 def _advance_focus(previous, turn, story_kind, place_is_area, preserve_place, archive_source_ids):
@@ -193,8 +230,14 @@ class DialogueStore:
 
     def append(self,session,persona,prior_token,user,assistant,memory_ids,*,reset_memory=False,photo_query=None,
                place_ids=(),photo_ids=(),graph_statement_ids=(),story_kind=None,place_is_area=False,preserve_place=False,
-               archive_source_ids=None,archive_items=(),answer_table=None):
+               archive_source_ids=None,archive_items=(),answer_table=None,contract_status=None,contract_items=(),
+               contract_snapshot_only=False):
+        """Append a signed branch, optionally recording only the contract chronology."""
         session_key=self._session(session)
+        if (contract_status is not None and (not self._track_focus or contract_status not in _CONTRACT_STATUSES)
+                or not isinstance(contract_items, (list, tuple))
+                or type(contract_snapshot_only) is not bool or contract_snapshot_only and contract_status is None):
+            raise ValueError('invalid contract history')
         if persona not in ('doyun','seoyeon'):raise ValueError('invalid persona')
         if any(type(flag) is not bool for flag in (reset_memory, place_is_area, preserve_place)):
             raise ValueError('invalid focus marker')
@@ -225,7 +268,7 @@ class DialogueStore:
         with self._lock:
             previous=self.read(prior_token,session,persona)
             turns=previous['turns'] if previous else []
-            anchor=photo_query if photo_query is not None else (None if reset_memory or memory_ids else previous['photo_query'] if previous else None)
+            anchor=previous['photo_query'] if previous else None
             turn={'user':user,'assistant':assistant,'memory_ids':list(memory_ids)}
             if reset_memory:turn['reset_memory']=True
             if place_ids:turn['place_ids']=list(place_ids)
@@ -233,12 +276,21 @@ class DialogueStore:
             if graph_statement_ids:turn['graph_statement_ids']=list(graph_statement_ids)
             if archive_items or answer_table:
                 turn.update(_answer_metadata(archive_items, answer_table, archive_source_ids))
-            turns=(turns+[turn])[-self.max_turns:]
+            if not contract_snapshot_only:
+                turns=(turns+[turn])[-self.max_turns:]
+                anchor=photo_query if photo_query is not None else None if reset_memory or memory_ids else anchor
             nonce=secrets.token_hex(16);self._purge()
             self._states[nonce]={'session_key':session_key,'persona':persona,'expires':self._clock()+self.ttl_seconds,'turns':turns,'photo_query':anchor}
             if self._track_focus:
-                self._states[nonce]['focus'] = _advance_focus(previous or {}, turn, story_kind, place_is_area,
-                                                            preserve_place, archive_source_ids)
+                if contract_snapshot_only:
+                    focus = {key: value for key, value in (previous or {}).items()
+                             if key not in ('turns', 'memory_ids', 'photo_query')}
+                else:
+                    focus = _advance_focus(previous or {}, turn, story_kind, place_is_area,
+                                           preserve_place, archive_source_ids)
+                if contract_status is not None:
+                    focus['contract_turns'] = _contract_history(previous, turn, contract_status, contract_items)
+                self._states[nonce]['focus'] = focus
             if self._max_conversations is None:
                 while len(self._states)>self.max_states:self._states.popitem(last=False)
             else:

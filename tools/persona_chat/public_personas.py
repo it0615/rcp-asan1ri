@@ -1,7 +1,5 @@
 """Public names and accepted ways of addressing the two fictional guides."""
 
-# Keep the original internal IDs in dialogue history and signed state tokens.
-PERSONA_IDS = {'aru': 'doyun', 'daon': 'seoyeon', 'doyun': 'doyun', 'seoyeon': 'seoyeon'}
 PERSONA_NAMES = {'doyun': '아루', 'seoyeon': '다온'}
 
 # The original names still work when visitors address a guide.

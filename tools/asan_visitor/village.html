@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>아산1리 마을 이야기</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{max-width:47rem;margin:2.5rem auto;padding:0 1.2rem;background:#fbfaf6;color:#222e27;font:17px/1.65 system-ui,sans-serif}h1{font:600 clamp(1.8rem,5vw,2.6rem)/1.3 Georgia,serif;margin:.4rem 0 1.4rem}header,form{border-bottom:1px solid #c4c9bc;padding-bottom:1rem}label{margin-right:.5rem}select,textarea,button{font:inherit;color:inherit}textarea{display:block;width:100%;min-height:5rem;padding:.65rem;margin:.6rem 0;border:1px solid #859584;border-radius:.35rem}button,select{padding:.35rem .7rem}button{cursor:pointer}button:disabled{cursor:wait}article{margin:1.2rem 0;border-bottom:1px solid #d4d9cb;padding-bottom:.5rem}h2{font-size:1.05rem}figure{margin:.7rem 0}img{max-width:100%;max-height:31rem;object-fit:contain}figcaption{font-size:.87rem}p{white-space:pre-wrap}
+</style>
+<header><h1>아산1리 마을 이야기</h1>
+<label for="guide">안내자</label><select id="guide"><option>아루</option><option>다온</option></select></header>
+<main id="dialogue" aria-live="polite"></main>
+<form id="question"><label for="text">마을에 대해 무엇이 궁금하세요?</label>
+<textarea id="text" required maxlength="1200"></textarea><button id="send">물어보기</button> <span id="state" role="status"></span></form>
+<script>
+const byId=id=>document.getElementById(id);
+const sessions=new Map(), conversations=new Map();
+function node(tag,text){const n=document.createElement(tag);if(text)n.textContent=text;return n}
+function render(){
+ const name=byId('guide').value, main=byId('dialogue');main.replaceChildren();
+ for(const [question,r] of conversations.get(name)||[]){
+  const a=node('article');a.append(node('h2',question),node('p',r.answer));
+  for(const m of r.media||[]){
+   if(!m || !['map','photo'].includes(m.type) || !m.image_url)continue;
+   const figure=node('figure'),image=node('img');
+   image.src=m.image_url;image.alt=m.caption||'';
+   figure.append(image);
+   const caption=[m.caption,m.credit].filter(Boolean).join(' · ');
+   if(caption)figure.append(node('figcaption',caption));
+   a.append(figure);
+  }
+  main.append(a)
+ }
+}
+byId('guide').onchange=render;
+byId('question').onsubmit=async event=>{
+ event.preventDefault();const name=byId('guide').value, question=byId('text').value.trim();if(!question)return;
+ byId('send').disabled=true;byId('guide').disabled=true;byId('state').textContent='마을 기록을 찾는 중…';
+ try{
+  const reply=await fetch('/village/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({persona:name,question,session_id:sessions.get(name)})});
+  const body=await reply.json();if(!reply.ok)throw Error(body.detail||'연결을 확인해 주세요.');
+  sessions.set(name,body.session_id);const turns=conversations.get(name)||[];turns.push([question,body]);conversations.set(name,turns);
+  render();byId('text').value='';byId('state').textContent=''
+ }catch(e){byId('state').textContent=e.message}finally{byId('send').disabled=false;byId('guide').disabled=false}
+};
+</script>
+</html>

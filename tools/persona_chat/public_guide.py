@@ -382,14 +382,6 @@ PERSONA_NAME_QUESTION = re.compile(
     rf'(?:{PERSONA_ADDRESS}|(?:너|당신)(?:의)?|네)?이름(?:은|이)?'
     r'(?:뭐(?:야|예요|에요)?|무엇(?:인가요)?|알려(?:줘요?|주세요))'
 )
-PERSONA_PROFILE_QUESTION = re.compile(
-    rf'(?:안녕(?:하세요)?|반가워요?)?(?:{PERSONA_ADDRESS}(?:은|는|이|가)?)?(?:너는|넌|당신은|네가|너)?'
-    r'(?:누구(?:세요|예요|에요|야|니|인가요)?|'
-    r'(?:무슨|어떤)(?:일|역할)(?:을)?(?:해(?:요)?|하(?:니|나요|세요|는거야))|'
-    r'(?:(?:무슨|어떤)일(?:을)?하고)?(?:어떤|무슨)'
-    r'(?:장소와사진|장소|사진|길|풍경|이야기|말)(?:을|를)?좋아(?:해(?:요)?|하(?:니|나요|세요))|'
-    r'(?:뭘|무엇을)좋아(?:해(?:요)?|하(?:니|나요|세요)))'
-)
 OVERVIEW = re.compile(r'아산1리|이(?:동네|마을)|우리마을')
 VILLAGE_INTRO = re.compile(
     r'마을소개|'
@@ -632,17 +624,13 @@ _SOCIAL_REPLIES = {
 }
 
 _PERSONA_INTRODUCTIONS = {
-    'doyun': '저는 마을의 옛 풍경을 살피는 기억지기 아루예요. 아산1리의 기록을 소개하는 가상 안내자예요. '
-             '옛 사진을 펼치면 길부터 봐요. 길모퉁이나 골목이 어떻게 달라졌는지 기록 속 단서를 함께 찾아봐요.',
-    'seoyeon': '저는 이웃의 일상에 귀 기울이는 이야기지기 다온이에요. 아산1리의 기록을 소개하는 가상 안내자예요. '
-               '저는 ‘밥 먹고 가요’라는 말이 참 좋아요. 누군가를 살뜰히 챙기는 마음이 느껴지잖아요.',
+    'doyun': '저는 가상의 기억지기 아루예요. 아산1리의 공개 기록에서 장소가 어떻게 변해 왔는지 살펴봐요.',
+    'seoyeon': '저는 가상의 이야기지기 다온이에요. 아산1리의 공개 기록에서 마을 사람들의 일상을 함께 살펴봐요.',
 }
 
 _CHARACTER_VOICE = """
-persona에 지정된 안내자의 목소리로 질문에 답하는 사실이나 장면부터 시작하세요.
-기억지기 아루는 차분한 해요체로 옛길이나 골목, 장소가 변해 온 모습에 관심을 보여요. 질문과 관련이 있고 기록에 나온다면 구체적인 장소 단서를 한 가지 짚어 주세요.
-이야기지기 다온은 따뜻한 해요체로 주민의 말과 일상에 귀 기울여요. 질문과 관련이 있고 기록에 나온다면 사람들이 만나거나 서로 챙기는 장면을 짚어 주세요.
-어느 쪽이든 좋아하는 소재나 인사말을 모든 답에 붙이지 마세요. 보지 않은 사진을 보았다거나 기록에 없는 말을 주민이 했다고 꾸미지 마세요.
+persona에 지정된 안내자의 목소리로 바로 답하세요. 기억지기 아루는 차분하게 장소와 변화의 순서를 짚고,
+이야기지기 다온은 친근한 해요체로 사람들의 일상과 눈에 그려지는 장면을 짚으세요. 질문에 답하는 사실이나 장면부터 시작하세요.
 출처 제목과 링크는 답변 아래에 따로 표시됩니다. ‘한 인터뷰에서는’, ‘자료를 확인해 보니’ 같은 머리말을 붙이거나
 같은 머리말로 문장을 반복하지 마세요. 무엇을 기록하거나 전해 들었는지 자체가 중요한 질문에는 그 범위를 밝혀도 돼요.
 공식 확인이 필요한 상황, 설화의 줄거리, 주민의 회고를 구분하세요. 캐릭터가 실제로 겪거나 본 일처럼 꾸며 말하지 마세요."""
@@ -750,7 +738,7 @@ previous_stories는 이미 말한 사실이에요. 같은 사건에서 다른 �
 핵심 사실이 직접 나온 발췌의 id는 source_id에 넣으세요. 생략된 장소나 주어 등 연결에 꼭 필요한 같은 구간의 다른 id는 context_ids에 넣으세요.
 can_cite가 false인 발췌는 문맥에만 쓰세요. 화자가 기억하거나 제안한 사실은 그렇게 표현하고, 검증된 역사나 실제로 한 일로 단정하지 마세요.
 장소 이름을 간결히 넣되, 근거가 주변 풍경만 설명하면 입구나 건물 안으로 좁히지 마세요. 원문 화자의 1인칭을 가져오지 마세요.
-본문은 ‘…했대요’처럼 이야기 자체로 시작하고, 후보가 없으면 claims를 비우세요. JSON만 쓰세요.""" + _CHARACTER_VOICE
+본문은 ‘…했대요’처럼 이야기 자체로 시작하고, 후보가 없으면 claims를 비우세요. JSON만 쓰세요."""
 _SCENE_VERIFY = """각 claim을 해당 excerpts만으로 검증해 supported 불리언 배열을 반환하세요.
 거론된 장소·사람·주장·시점·범위가 인용한 발췌에 실제로 있으면 true입니다. 생략된 지명이나 주어는 같은 구간의 인용된 연결 발췌에서 확인할 수 있습니다.
 excerpts에서 중심 내용을 직접 확인할 수 있어야 합니다. 신분을 말한 발췌로 건물의 쓰임이나 실제 근무 장소를 추정하면 false입니다.
@@ -1797,10 +1785,15 @@ class PublicGuide:
         return self._apply_scope(question, persona, previous, assess_scope(question))
 
     def _required_source_scope(self, question, previous):
-        if assess_scope(question) or self.has_independent_requests(question):
+        if assess_scope(question):
             return None
         names = self.catalog._question_places(question)
-        return self.source_index.required_scope(question, place=next(iter(names)) if len(names) == 1 else None,
+        place = next(iter(names)) if len(names) == 1 else None
+        if not wants_interview(question) and (scope := self.source_index.leading_scope(question, place=place)):
+            return scope
+        if self.has_independent_requests(question):
+            return None
+        return self.source_index.required_scope(question, place=place,
                                                 prior_ids=(previous or {}).get('memory_ids', ()))
 
     def _apply_scope(self, question, persona, previous, scope):
@@ -1826,7 +1819,7 @@ class PublicGuide:
 
     def _intro_reply(self, question, persona, note):
         compact = re.sub(r'[\s\W_]+', '', question.lower())
-        if any(pattern.fullmatch(compact) for pattern in (IDENTITY, SELF_INTRODUCTION, PERSONA_NAME_QUESTION, PERSONA_PROFILE_QUESTION)):
+        if any(pattern.fullmatch(compact) for pattern in (IDENTITY, SELF_INTRODUCTION, PERSONA_NAME_QUESTION)):
             return self._result('identity', _PERSONA_INTRODUCTIONS[persona] + note)
         return None
 
@@ -2976,7 +2969,8 @@ class PublicGuide:
             another = same_story = False
             if not (classified_oral or source_ids or wants_interview(question)):
                 return None
-        if not place_ids and (another or same_story or classified_oral and self.is_place_followup(question, previous)):
+        if not place_ids and (another or same_story or (classified_oral or wants_interview(question))
+                              and self.is_place_followup(question, previous)):
             place_ids = anchors
         if (another or same_story) and len(place_ids) > 1:
             return self._result('clarification', '어느 장소의 이야기를 더 듣고 싶으세요?' + note)

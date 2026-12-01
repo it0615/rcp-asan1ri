@@ -106,11 +106,19 @@ _PUBLISHER_LABEL = (
 )
 _PUBLISHER_ATTRIBUTION = re.compile(_PUBLISHER_LABEL + r'(?:에서\s*만|만|에만|에서|에\s*(?:따르면|기록된))')
 _PUBLISHER_EXCLUSIVE = re.compile(_PUBLISHER_LABEL + r'(?:에서\s*만|만|에만|(?:으)?로\s*만|에\s*한정)')
+_LEADING_SCOPE = re.compile(
+    _PUBLISHER_EXCLUSIVE.pattern + r'\s*(?:(?:보고|읽고|볼게요|볼래요|기준으로)|'
+    r'(?:확인|참고|인용|사용)(?:해서|하고|해\s*주(?:세요|실래요)|해\s*줘요?))?\s*$'
+)
 _SIGNED_EXCLUSIVE_SOURCE = re.compile(
     r'^\s*(?P<label>[가-힣A-Za-z0-9 ·-]{2,60}?)\s+'
     r'(?:근거|출처|자료|기록|링크)(?:는|은|을|를)?\s*'
     r'(?:(?:하나|한\s*(?:건|개|편))\s*)?만\s*(?:붙여|달아|인용|첨부|보여|주시|주세요|줘|제공|확인해)'
 )
+_SIGNED_SOURCE_CONTRAST = re.compile(
+    r'^\s*(?P<exclude>[가-힣0-9 ]{2,24}?)\s*(?:말고|빼고|제외하고)\s*'
+    r'(?P<include>[가-힣0-9 ]{2,26}?)(?:만|으로)\s*(?:볼|보겠|찾|갈|가겠|확인할|살펴볼)')
+_CONTRAST_WORDS = frozenset(('자료', '장소', '쪽', '다른', '먼저', '두번째', '그', '보기'))
 _EVENT_QUERY = re.compile(r'회의|간담회|주민\s*건의|(?:시|담당자)(?:에|한테|에게)\s*(?:말|얘기|이야기|건의|부탁)|'
                           r'(?:해|해\s*달라|해\s*달라고)\s*(?:달랬|달라고\s*(?:했|건의|요청|부탁))|'
                           r'건의|제안|요청\s*했|모(?:였|인)\s*(?:자리|날)')
@@ -234,6 +242,43 @@ class PublicSourceIndex:
             excluded.update(matching)
         return frozenset(excluded)
 
+    def leading_scope(self, question, *, place=None):
+        """Recognize a source-only preamble before separately phrased factual requests."""
+        parts = _CLAUSE_BREAK.split(question, maxsplit=1)
+        if len(parts) != 2 or not parts[1].strip():
+            return None
+        lead, remainder = (part.strip() for part in parts)
+
+        def declares(label):
+            spellings = (label, f'“{label}”', f'‘{label}’', f'「{label}」', f'『{label}』', f'"{label}"')
+            return any(lead.startswith(spelling) and _LEADING_SCOPE.fullmatch(lead[len(spelling):])
+                       for spelling in spellings)
+
+        exact = [row for row in self.records.values() if row.get('publisher') and declares(row['title'])]
+        publishers = {row['publisher'] for row in exact} if exact else {
+            name for name in self._publishers if declares(name)
+        }
+        if len(publishers) != 1:
+            return None
+        publisher, = publishers
+        # An explicit different authority or publication in a later clause keeps
+        # its own provenance rather than inheriting the preamble.
+        if set(self._named_publishers(remainder, _PUBLISHER_ATTRIBUTION)) - {publisher} or self.requested(remainder):
+            return None
+        excluded = self.excluded_source_ids(question)
+        if exact:
+            label = exact[0]['title']
+            rows = [row for row in exact if row['id'] not in excluded]
+            if len({urldefrag(row.get('url') or row['id'])[0] for row in rows}) != 1:
+                return PublicationMatch(label, ())
+            return PublicationMatch(label, tuple(row['id'] for row in rows[:6]))
+        else:
+            label = publisher
+            rows = [row for row in self._publishers[publisher] if row['id'] not in excluded
+                    and (not place or row.get('place') == place or not row.get('place')
+                         and _compact(place) in _compact(row['text']))]
+        return PublicationMatch(label, tuple(row['id'] for row in rank(rows, remainder, 6)))
+
     def required_scope(self, question, *, place=None, prior_ids=()):
         """Return an explicit source-only scope. An empty scope never permits fallback."""
         excluded = self.excluded_source_ids(question)
@@ -248,14 +293,26 @@ class PublicSourceIndex:
             return PublicationMatch(publisher, tuple(row['id'] for row in rank(rows, question, 6)))
         if publishers or not prior_ids:
             return None
+        previous = [row for ident in dict.fromkeys(prior_ids) if ident not in excluded
+                    and (row := self.records.get(ident))]
+        if (len(previous) == 2 and all(row.get('place') for row in previous)
+                and previous[0]['place'] != previous[1]['place']
+                and (contrast := _SIGNED_SOURCE_CONTRAST.match(question))):
+            removed = [row for row in previous if _compact(contrast['exclude']) in _compact(row['text'])]
+            if len(removed) == 1:
+                other, = (row for row in previous if row is not removed[0])
+                distinctive = set(terms(contrast['include'])) - _CONTRAST_WORDS
+                labels = [word for word in distinctive if len(word) >= 2 and _compact(word) in _compact(other['text'])
+                          and _compact(word) not in _compact(removed[0]['text'])]
+                if labels:
+                    return PublicationMatch(other['title'], (other['id'],))
         selectors = [match['label'] for part in _CLAUSE_BREAK.split(question)
                      if (match := _SIGNED_EXCLUSIVE_SOURCE.match(part)) and len(_compact(match['label'])) >= 4]
         if len(selectors) != 1:
             return None
         label, = selectors
-        matches = tuple(row['id'] for ident in dict.fromkeys(prior_ids)
-                        if ident not in excluded and (row := self.records.get(ident))
-                        and any(_compact(label) in _compact(text) for text in (row['title'], row['text'], *row['topics'])))
+        matches = tuple(row['id'] for row in previous
+                        if any(_compact(label) in _compact(text) for text in (row['title'], row['text'], *row['topics'])))
         if matches:
             return PublicationMatch(label, matches)
         return PublicationMatch(label, ()) if len(terms(label)) >= 2 else None

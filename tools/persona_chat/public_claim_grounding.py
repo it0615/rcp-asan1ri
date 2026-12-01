@@ -33,15 +33,18 @@ _SEPARATE = re.compile(r'별개|별도로|따로|각각')
 _FABRICATED = re.compile(r'새[기긴겼겨]|조각|만들|만든|제작')
 _NEGATED = re.compile(r'새기지\s*않|조각하지\s*않|만들지\s*않|만든\s*게\s*아니|제작하지\s*않')
 _TOWER_BODY = r'(?:탑신|몸돌)'
+_TOWER_BASE = r'(?:받침(?:대|돌)?|기단)'
 _TOWER_NUMBER = r'(?:[1-9]\d?|다섯|여섯|일곱|여덟|아홉|열|한|두|세|네|일|이|삼|사|오|육|칠|팔|구|십)'
+_ORIGINAL_STRUCTURE = r'(?:본래|원래|당초|처음에(?:는)?)'
 _TOWER_AFTER = re.compile(
     rf'{_TOWER_BODY}(?:의?\s*층수)?(?:은|는|이|가|으로)?\s*'
     rf'(?:(?:현재|지금|현존하는)\s*)?(?P<count>{_TOWER_NUMBER})\s*(?:층|단)(?!수|계|층)'
 )
 _TOWER_BEFORE = re.compile(rf'(?P<count>{_TOWER_NUMBER})\s*(?:층|단)(?:의)?\s*{_TOWER_BODY}')
 _TOWER_ORIGINAL = re.compile(
-    rf'(?:본래|원래|당초|처음에는)\s*(?:{_TOWER_BODY}(?:은|는|이|가)?\s*)?'
+    rf'{_ORIGINAL_STRUCTURE}\s*(?:{_TOWER_BODY}(?:은|는|이|가)?\s*)?'
     rf'(?P<count>{_TOWER_NUMBER})\s*(?:층|단)'
+    rf'(?!\s*(?:으로\s*쌓은|짜리|의)?\s*{_TOWER_BASE})'
 )
 _TOWER_WORDS = dict(zip(
     ('한', '두', '세', '네', '다섯', '여섯', '일곱', '여덟', '아홉', '열',
@@ -51,6 +54,20 @@ _TOWER_WORDS = dict(zip(
 _TOWER_UNKNOWN = re.compile(r'(?:탑신|몸돌)[^.!?]{0,28}층수|층수\s*(?:가진|있는|이다)')
 _UNCERTAIN = re.compile(r'추정|가능성|가능했|것으로\s*(?:봤|보았|본다)|였을\s*수')
 _REMAINING = re.compile(r'남(?:아|은|았)|현존|유존')
+_TOWER_BASE_ASK = re.compile(rf'{_TOWER_BASE}|(?:아래에서|밑에서)\s*받치|받쳐\s*주는\s*부분')
+_TOWER_BODY_ASK = re.compile(_TOWER_BODY)
+_TOWER_COUNT_ASK = re.compile(rf'층(?:수)?|단수|(?:몇|{_TOWER_NUMBER})\s*(?:단|겹)(?!계)|남아')
+_BASE_STRUCTURE_ASK = re.compile(r'어떻게\s*(?:쌓|만들|구성)|형태|모양|구조')
+_OTHER_STRUCTURE_FACET = re.compile(r'재료|석재|무게|높이|넓이|너비|주소|위치|연도|건립|제작\s*시기|'
+                                   r'지정|장식|문양|조각|용도|역할|사진|지도|어디|언제')
+_OTHER_COMPONENT = re.compile(r'^\s*(?:은|는|이|가|을|를|도)?\s*(?:말고|빼고|제외)|^\s*위(?:에|의)')
+_BASE_NEGATED = re.compile(r'^\s*(?:이|은|는)?\s*아니')
+_BASE_PATTERNS = (
+    re.compile(rf'(?P<original>{_ORIGINAL_STRUCTURE}\s*)?{_TOWER_BASE}(?:은|는|이|가|의\s*층수는)?\s*'
+               rf'(?:현재\s*|지금\s*)?(?P<count>{_TOWER_NUMBER})\s*(?:층|단)(?!수|계|층)'),
+    re.compile(rf'(?P<original>{_ORIGINAL_STRUCTURE}\s*)?(?P<count>{_TOWER_NUMBER})\s*(?:층|단)'
+               rf'(?:으로\s*쌓은|짜리|의)?\s*{_TOWER_BASE}'),
+)
 _RECORDING_REQUEST = re.compile(
     r'(?:조사자|조사원|연구자)(?:가|이|의)?\s*(?:요청|부탁|권유)'
 )
@@ -164,6 +181,19 @@ def _tower_facts(text, *, tower_subject=False):
     return result
 
 
+def _tower_base_facts(text):
+    facts = set()
+    for clause in re.split(r'[.!?。！？,，\n]+', text):
+        for pattern in _BASE_PATTERNS:
+            for match in pattern.finditer(clause):
+                if _BASE_NEGATED.match(clause[match.end():]):
+                    continue
+                word = match['count']
+                count = int(word) if word.isdecimal() else _TOWER_WORDS[word]
+                facts.add((count, bool(match['original']), bool(_UNCERTAIN.search(clause))))
+    return facts
+
+
 def _relevant_rows(claim, rows, places):
     named = {row['place'] for row in rows if row.get('place') and
              any(_key(label) in _key(claim) for label in (row['place'], *row.get('place_aliases', ())))}
@@ -192,6 +222,12 @@ def catalog_relation_supported(claim, sources, *, places=()):
         if not any(kind in facts and facts[kind][0] == count and (uncertain or not facts[kind][1])
                    for facts in tower_facts):
             return False
+    if any(tower_facts) or any('탑' in (row.get('place') or '') for row in scoped):
+        if bases := _tower_base_facts(claim):
+            observed = set().union(*(_tower_base_facts(row['text']) for row in scoped))
+            if not all((count, original, uncertain) in observed or (count, original, False) in observed
+                       for count, original, uncertain in bases):
+                return False
     if _RECORDING_REQUEST.search(claim) and _MISASSIGNED_RECORDING.search(claim):
         for row in scoped:
             relevant = [part for part in _CLAUSES.split(row['text']) if _RECORDING_REQUEST.search(part)]
@@ -202,6 +238,45 @@ def catalog_relation_supported(claim, sources, *, places=()):
     return True
 
 
+def _requested_component(pattern, question):
+    return next((match for match in pattern.finditer(question)
+                 if not _OTHER_COMPONENT.match(question[match.end():])), None)
+
+
+def _tower_details(question, text, place):
+    body = _requested_component(_TOWER_BODY_ASK, question) if _TOWER_COUNT_ASK.search(question) else None
+    base = (_requested_component(_TOWER_BASE_ASK, question) if '탑' in place
+            and (_TOWER_COUNT_ASK.search(question) or _BASE_STRUCTURE_ASK.search(question)) else None)
+    if not (base or body):
+        return None
+    original = re.search(_ORIGINAL_STRUCTURE, question)
+    if _OTHER_STRUCTURE_FACET.search(question) or base and original:
+        return ()
+    details = []
+    if base:
+        facts = {(count, uncertain) for count, original, uncertain in _tower_base_facts(text) if not original}
+        if len(facts) != 1:
+            return ()
+        (count, uncertain), = facts
+        if uncertain:
+            return ()
+        details.append((base.start(), f'{place}의 아래 받침은 {count}층이에요.'))
+    if body:
+        facts = _tower_facts(text)
+        predicate = 'original' if original else 'current'
+        if predicate not in facts:
+            return ()
+        count, uncertain, remaining = facts[predicate]
+        if original:
+            ending = '이었을 가능성이 있어요.' if uncertain else '이었어요.'
+            line = f'{place}의 탑신은 본래 {count}층{ending}'
+        else:
+            ending = '이 남아 있어요.' if remaining else '이에요.'
+            line = f'{place}의 탑신은 현재 {count}층{ending}'
+        details.append((body.start(), line))
+    return tuple(line for _, line in sorted(details))
+
+
 def catalog_fact_details(question, record):
     """Render exact physical structure details when the requested facet is directly stated."""
     text, place = record['text'], record.get('place')
@@ -209,17 +284,8 @@ def catalog_fact_details(question, record):
         return (name,)
     if not place:
         return ()
-    if re.search(_TOWER_BODY, question) and re.search(r'층|단|몇|남아', question):
-        facts = _tower_facts(text)
-        original = re.search(r'본래|원래|당초|처음에', question)
-        predicate = 'original' if original else 'current'
-        if predicate in facts:
-            count, uncertain, remaining = facts[predicate]
-            if original:
-                ending = '이었을 가능성이 있어요.' if uncertain else '이었어요.'
-                return (f'{place}의 탑신은 본래 {count}층{ending}',)
-            ending = '이 남아 있어요.' if remaining else '이에요.'
-            return (f'{place}의 탑신은 현재 {count}층{ending}',)
+    if (details := _tower_details(question, text, place)) is not None:
+        return details
     if (re.search(r'구성|새기|새겼|조각|각각|따로|한\s*(?:돌|덩어리)', question)
             and any(pattern.search(question) for pattern in _PARTS.values())):
         if composition := _composition(text):
