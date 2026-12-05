@@ -97,3 +97,49 @@ def test_ask_uses_one_switch_snapshot_even_if_env_changes_mid_turn(monkeypatch):
     result = VisitorGuide(Inner()).ask('q')
     assert seen == {'anchor_row': True, 'adjacent': False, 'graph': True}
     assert result['retrieval_trace']['switches'] == ['anchor_row']
+
+
+def stub_open_followup(monkeypatch, opened):
+    from contextlib import contextmanager
+    from tools.asan_visitor import chat
+
+    @contextmanager
+    def fake(*args, **kwargs):
+        opened.append(args)
+        yield SimpleNamespace(retriever=SimpleNamespace(engine=object()), generator=SimpleNamespace(backend=object()))
+    monkeypatch.setattr(chat, 'open_followup', fake)
+    monkeypatch.setattr(chat, 'VisitorReferences', lambda engine: engine)
+    monkeypatch.setattr(chat, 'VisitorWriter', lambda backend: backend)
+    monkeypatch.setattr(chat, 'VisitorGuide', lambda guide: guide)
+    return chat
+
+
+@pytest.mark.parametrize('raw', ['"narrator_release,anchor_row"', 'Narrator_Release', 'narator_release'])
+def test_open_visitor_invalid_switches_fail_before_opening(monkeypatch, raw):
+    opened = []
+    chat = stub_open_followup(monkeypatch, opened)
+    monkeypatch.setenv('ASAN_VISITOR_SWITCHES', raw)
+    with pytest.raises(ValueError):
+        with chat.open_visitor(1, 2):
+            pass
+    assert opened == []
+
+
+def test_open_visitor_prints_active_switches(monkeypatch, capsys):
+    opened = []
+    chat = stub_open_followup(monkeypatch, opened)
+    monkeypatch.setenv('ASAN_VISITOR_SWITCHES', 'narrator_release, anchor_row')
+    with chat.open_visitor(1, 2):
+        pass
+    out = capsys.readouterr().out
+    assert out == "visitor switches: ['anchor_row', 'narrator_release']\n"
+    out.encode('ascii')
+    assert len(opened) == 1
+
+
+def test_open_visitor_prints_empty_list(monkeypatch, capsys):
+    chat = stub_open_followup(monkeypatch, [])
+    monkeypatch.delenv('ASAN_VISITOR_SWITCHES', raising=False)
+    with chat.open_visitor(1, 2):
+        pass
+    assert capsys.readouterr().out == 'visitor switches: []\n'

@@ -115,3 +115,10 @@ def test_document_tied_by_question_despite_spacing():
 
 def test_short_names_never_tie():
     assert tied_documents({1: ['시장']}, '시장 거리', '시장 어디?') == set()
+
+
+def test_followup_latest_citing_turn_decides():
+    scene = {'citations': [{'id': 'SEG1'}]}
+    other = {'citations': [{'id': 'SEG9'}]}
+    assert not is_followup([scene, other], {'SEG1'})
+    assert is_followup([other, scene], {'SEG1'})

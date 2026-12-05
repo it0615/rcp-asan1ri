@@ -258,6 +258,37 @@ def test_scene_excerpt_fallback_claim_is_not_stripped():
     assert claims and excerpt in claims[0]['text']
 
 
+@pytest.mark.parametrize('excerpt', [
+    '그분이 “좋았다” 하고 말씀하셨어요 (3)',
+    '그때 사진을 보여 주셨어요 (사진 캡션)',
+    '이야기를 했어요” 라고 하시고 (id:41) 웃으셨어요 (3)',
+])
+def test_verbatim_fallback_claim_is_byte_identical(excerpt):
+    from tools.asan_visitor.test_scene_scope import group
+
+    class B:
+        def generate_json(self, messages, schema, max_tokens):
+            return json.dumps({'action': 'answer', 'missing': '', 'clarification': '', 'claims': []}), 'stop'
+    src = group(2, True)
+    src['spans'][0]['text'] = excerpt
+    scope = SimpleNamespaceScope(SourceRequest((), (), '', 2))
+    data = {'question': '이야기해 줘', 'recent_dialogue': [], 'oral_episodes': [], 'sources': [src]}
+    scene_refs = [[] for _ in range(5)]
+    scene_refs[1] = [2]
+    state = {'photos': [], 'media': [], 'regular_refs': 5, 'scene_refs': scene_refs,
+             'scene_ids': [set() for _ in range(5)], 'scene_texts': ['' for _ in range(5)],
+             'document_refs': [], 'document_names': {}, 'previous_turns': [], 'photo_refs': {},
+             'families': {2: 'project_interview'}, 'scope': scope}
+    token = CURRENT.set(state)
+    try:
+        content, _ = VisitorWriter(B()).generate_json(
+            [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
+    finally:
+        CURRENT.reset(token)
+    claims = json.loads(content)['claims']
+    assert [c['text'] for c in claims] == ['인터뷰에서 한 주민이 이렇게 회고했어요. “' + excerpt + '”']
+
+
 def SimpleNamespaceScope(scope):
     from dataclasses import replace
     return replace(scope, content='recollection', open_subject=True)

@@ -799,6 +799,7 @@ class VisitorGuide:
 
 @contextmanager
 def open_visitor(model_port,embedding_port,graph_path=None,trace_dir=None):
+    print('visitor switches: ' + str(switches.active()), flush=True)
     with open_followup(model_port,embedding_port,graph_path,trace_dir) as guide:
         guide.retriever.engine = VisitorReferences(guide.retriever.engine)
         guide.generator.backend = VisitorWriter(guide.generator.backend)

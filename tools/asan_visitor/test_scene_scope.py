@@ -120,6 +120,52 @@ def test_followup_only_wins_when_both_on_and_not_followup(monkeypatch):
     assert run_writer(monkeypatch, 'scene_followup_only,scene_tied_documents', previous=SCENE_CITED) == [2]
 
 
+def _run_snapshot(monkeypatch, snapshot, env, previous, question):
+    if env:
+        monkeypatch.setenv('ASAN_VISITOR_SWITCHES', env)
+    else:
+        monkeypatch.delenv('ASAN_VISITOR_SWITCHES', raising=False)
+    data = {'question': question, 'recent_dialogue': [], 'oral_episodes': [],
+            'sources': [group(1, True), group(2, True), group(3), group(4), group(5)]}
+    scene_refs = [[] for _ in range(5)]
+    scene_refs[1] = [2]
+    scene_ids = [set() for _ in range(5)]
+    scene_ids[1] = {SCENE_ID}
+    scene_texts = ['' for _ in range(5)]
+    scene_texts[1] = SCENE_TEXT
+    state = {'photos': [], 'media': [], 'regular_refs': 5, 'scene_refs': scene_refs, 'scene_ids': scene_ids,
+             'scene_texts': scene_texts, 'document_refs': [3, 4], 'document_names': {3: ['여민루'], 4: []},
+             'previous_turns': list(previous), 'photo_refs': {}, 'families': dict(FAMILIES),
+             'scope': SourceRequest((), (), '주소', 2), 'switches': snapshot}
+    token = CURRENT.set(state)
+    try:
+        VisitorWriter(Backend()).generate_json(
+            [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
+    finally:
+        CURRENT.reset(token)
+    return state['writer_refs']
+
+
+THREE = ['narrator_release', 'scene_followup_only', 'scene_tied_documents']
+
+
+def test_three_switches_together_through_snapshot(monkeypatch):
+    # First question with a scene: regular refs stay citable, nothing is pinned or tied.
+    first = _run_snapshot(monkeypatch, THREE, '', (), '거기 주소가 뭐야?')
+    assert first == [1, 2, 3, 4, 5]
+    assert 4 in first and 1 in first
+    # Follow-up: scene pin applies and the untied document drops out.
+    assert _run_snapshot(monkeypatch, THREE, '', SCENE_CITED, '거기 주소가 뭐야?') == [2]
+    assert _run_snapshot(monkeypatch, THREE, '', SCENE_CITED, '여민루 주소가 뭐야?') == [2, 3]
+
+
+def test_snapshot_wins_over_live_environment(monkeypatch):
+    # env says all on, snapshot says off: behaves as off.
+    assert _run_snapshot(monkeypatch, [], ','.join(THREE), SCENE_CITED, '거기 주소가 뭐야?') == [2, 3, 4]
+    # env says off, snapshot says on: behaves as on.
+    assert _run_snapshot(monkeypatch, THREE, '', SCENE_CITED, '거기 주소가 뭐야?') == [2]
+
+
 @pytest.mark.parametrize('switches', ['', 'scene_followup_only', 'scene_tied_documents',
                                       'scene_followup_only,scene_tied_documents'])
 def test_delegated_story_branch_unchanged(monkeypatch, switches):
