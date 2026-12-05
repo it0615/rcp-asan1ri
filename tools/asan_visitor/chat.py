@@ -302,7 +302,7 @@ class VisitorReferences:
             record = self.catalog.get(row['id']) or {}
             turn['document_refs'].append(ref)
             turn['document_names'][ref] = [name for name in [record.get('place'), *(record.get('place_aliases') or [])] if name]
-            if not turn['document_names'][ref] and row['id'] in self.facilities:
+            if not turn['document_names'][ref] and row['id'] in getattr(self, 'facilities', {}):
                 turn['document_names'][ref] = postal.names(self.facilities[row['id']])
         photo_refs = {}
         for photo in turn['photos']:
