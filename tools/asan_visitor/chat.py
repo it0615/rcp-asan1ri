@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules, anchor_row, writer_order
+from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules, anchor_row, writer_order, first_visit
 from .book_review import BookReview
 from .writer_context import CONTEXT_NOTE, compact_context
 from tools.asan_ontology import chat as archive
@@ -203,8 +203,21 @@ class VisitorReferences:
         topic = scope.topic if scope.constrained or scope.content == 'recollection' else resolved
         vec = self.engine.encoder.encode_query(topic)
         scene = self.recollection_scene(scope, turn['previous_turns'], vec, prior)
+        if turn.get('elaborate') and _enabled('elaborate_previous'):
+            # A bare "tell me more" stays inside the scene the previous answer cited.
+            pinned = first_visit.cited_scene(turn['previous_turns'][-1], self.scenes)
+            if pinned and scope.allows('project_interview' if scenes.SCENES[pinned-1].oral else 'village_book'):
+                scene = pinned
         turn['scope'] = scope = replace(scope, scene=scene)
+        prior_ids = turn.get('story_prior_ids') if _enabled('story_variety') else None
+        if prior_ids:
+            # Retrieval must not lean on the story already told, and needs room to drop it.
+            wanted = kwargs.get('limit', 8)
+            kwargs = {**kwargs, 'history': (), 'context': False, 'limit': min(100, wanted + 24)}
         rows, trace = self.engine.search_resolved(original, topic, **kwargs)
+        if prior_ids:
+            rows, dropped = first_visit.drop_prior(rows, prior_ids, wanted)
+            turn.setdefault('story_excluded', {})['dropped_rows'] = dropped
         if not scope.constrained and original != resolved:
             vec = vec + self.engine.encoder.encode_query(original)
         ranking = sorted(zip(self.vectors @ vec,self.rows),key=lambda item:(-item[0],item[1]['id']))
@@ -623,6 +636,22 @@ class VisitorWriter:
             # A record that holds the asked lot number is offered only where it overlaps that row.
             allowed = {ref for ref in allowed if anchor_spans.get(ref, True)}
 
+        story_prior = turn.get('story_prior_ids') if _enabled('story_variety') else None
+        if story_prior:
+            # Evidence told earlier in this session is not offered again; an oral scene goes as a whole.
+            gone = {n for n, origin in turn['span_origins'].items() if origin[0] in story_prior}
+            for number, ids in enumerate(turn['scene_ids']):
+                if ids & story_prior:
+                    gone.update(turn['scene_refs'][number])
+            removed = allowed & gone
+            allowed -= gone
+            use -= gone
+            excluded = turn.setdefault('story_excluded', {})
+            excluded['writer_refs'] = sorted(removed)
+            excluded['writer_ids'] = sorted({turn['span_origins'][n][0] for n in removed})
+            if not use:
+                selection['scene'] = 0
+
         groups = []
         quotable = set()
         for group in data['sources']:
@@ -632,8 +661,13 @@ class VisitorWriter:
                 if group['metadata']['use'] in archive._LABELS:
                     quotable.update(span['ref'] for span in spans)
 
+        if story_prior and not quotable:
+            turn.setdefault('story_excluded', {})['exhausted'] = True
+            turn['writer_refs'] = []
+            return json.dumps({'action':'uncertain','claims':[],'missing':'','clarification':''}), 'stop'
+
         episodes = data['oral_episodes']
-        if scope.constrained or use or 'narrator_refs' in turn:
+        if scope.constrained or use or 'narrator_refs' in turn or story_prior:
             # Episode descriptions carry their own source text and reference numbers.
             # Preserve only those whose parts were also admitted to this turn.
             episodes = [episode for episode in episodes
@@ -748,18 +782,76 @@ class VisitorGuide:
         self.guide = guide
         self.retriever = guide.retriever
 
+    def _quick_reply(self, question, session, name, previous, graph, on):
+        """A greeting, a who-are-you, a what-can-I-ask or a live-information question, answered without a model call.
+
+        The result has the shape of a normal conversation turn and is stored in the session the same way.
+        """
+        try:
+            kind = first_visit.quick_kind(question)
+            if kind is None or not isinstance(graph, bool):
+                return None
+            answer = first_visit.quick_reply(kind, name)
+        except Exception:
+            return None
+        if session is not None:
+            session.update(persona=name, turns=[*previous[-(archive.HISTORY_TURNS - 1):],
+                                                {'question': question.strip(), 'answer': answer, 'citations': []}])
+        return {'persona': name, 'mode': 'conversation', 'answer': answer, 'items': [], 'media': [],
+                'retrieval_trace': {'switches': on, 'quick_reply': kind, 'packet_ids': [], 'writer_eligible': [],
+                                    'rejected_out_of_packet_claims': 0, 'presentation': {'request': 'text', 'map': 'none', 'photo': 0},
+                                    'followup_run': {'generator_calls': [], 'raw_trace_saved': False},
+                                    'elapsed_seconds': 0.0}}
+
+    @contextmanager
+    def _forced_resolve(self, forced, previous):
+        """For a bare elaboration, the previous turn is the context and the planner call is skipped.
+
+        The override lives on the guide instance only for this ask; with no plan the lower modules are untouched.
+        """
+        guide = self.guide
+        if not forced or not hasattr(guide, '_resolve') or '_resolve' in getattr(guide, '__dict__', {}):
+            yield
+            return
+        original = guide._resolve
+        last = previous[-1]
+
+        def resolve(question, turns):
+            if turns and turns[-1] is last:
+                return forced['query'], [last], True, ''
+            return original(question, turns)
+
+        guide.__dict__['_resolve'] = resolve
+        try:
+            yield
+        finally:
+            guide.__dict__.pop('_resolve', None)
+
     def ask(self, question, session=None, *, persona=None, graph=True):
         on = switches.active()
         name = archive.guide_name(persona or (session or {}).get('persona'))
         previous = (session or {}).get('turns', []) if (session or {}).get('persona') == name else []
         history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
+        if 'quick_replies' in on:
+            quick = self._quick_reply(question, session, name, previous, graph, on)
+            if quick is not None:
+                return quick
         turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend,
                 'switches': on}
+        if 'story_variety' in on and previous and first_visit.is_story_request(question):
+            prior = first_visit.cited_ids(previous)
+            if prior:
+                turn['story_prior_ids'] = prior
+                turn['story_excluded'] = {'prior_ids': sorted(prior)}
+        forced = first_visit.elaboration_target(question, previous) if 'elaborate_previous' in on else None
+        if forced:
+            turn['elaborate'] = forced
         token=CURRENT.set(turn)
         try:
             if 'graph_off' in on:
                 graph=False
-            result=self.guide.ask(question,session,persona=persona,graph=graph)
+            with self._forced_resolve(forced, previous):
+                result=self.guide.ask(question,session,persona=persona,graph=graph)
             result['retrieval_trace']['switches'] = on
             scope = turn['scope'].describe()
             result['retrieval_trace']['source_request'] = scope
@@ -783,7 +875,22 @@ class VisitorGuide:
             result['retrieval_trace']['rejected_out_of_packet_claims'] = turn.get('rejected_claims', 0)
             if session and session.get('turns') and result['mode'] != 'unavailable':
                 session['turns'][-1]['source_request'] = scope
+            if 'elaborate' in turn:
+                result['retrieval_trace']['elaborate_previous'] = {**turn['elaborate'], 'planner_skipped': True}
+            if 'story_excluded' in turn:
+                result['retrieval_trace']['story_excluded'] = turn['story_excluded']
             display_answer(result,turn,session)
+            if turn.get('story_excluded', {}).get('exhausted') and result['mode'] != 'unavailable':
+                result.update(answer=first_visit.no_new_story(name), mode='uncertain', items=[])
+                if session and session.get('turns'):
+                    session['turns'][-1]['answer'] = result['answer']
+            if 'plain_wording' in on:
+                shown = first_visit.plain(result['answer'], result['mode'], name)
+                if shown != result['answer']:
+                    result['retrieval_trace']['plain_wording'] = {'before': result['answer']}
+                    result['answer'] = shown
+                    if session and session.get('turns') and result['mode'] != 'unavailable':
+                        session['turns'][-1]['answer'] = shown
             for item in result['items']:
                 for cited in item['quotes']:
                     if cited['id'] in self.retriever.engine.facilities:
