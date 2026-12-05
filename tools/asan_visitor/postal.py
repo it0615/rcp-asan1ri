@@ -24,6 +24,16 @@ def facilities():
     return records
 
 
+NAME_FIELDS=('시군구용건물명','다량배달처명')
+
+
+def names(record):
+    """Every name the facility record carries (not its address text)."""
+    receipt=record['receipt']
+    fields=dict(zip(receipt['header'],receipt['row'],strict=True))
+    return [fields[k] for k in NAME_FIELDS if fields.get(k)]
+
+
 def resolve(record,start,end):
     text=record['text']
     if type(start) is not int or type(end) is not int or not 0<=start<end<=len(text):

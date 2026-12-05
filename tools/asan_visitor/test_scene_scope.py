@@ -31,7 +31,7 @@ def group(ref, oral=False):
 
 
 def run_writer(monkeypatch, switches, previous=(), scope=None, question='거기 주소가 뭐야?', scene=2,
-               scene_text=SCENE_TEXT, names=None, story=False):
+               scene_text=SCENE_TEXT, names=None):
     if switches:
         monkeypatch.setenv('ASAN_VISITOR_SWITCHES', switches)
     else:
@@ -92,6 +92,12 @@ def test_tied_documents_question_names_facility(monkeypatch):
     assert refs == [2, 3]
 
 
+def test_followup_after_empty_turn_ties_facility_with_different_spacing(monkeypatch):
+    refs = run_writer(monkeypatch, 'scene_tied_documents', previous=[*SCENE_CITED, {'citations': []}],
+                      question='아산 1리 마을회관 주소가 뭐야?', names={3: ['아산1리마을회관'], 4: []})
+    assert refs == [2, 3]
+
+
 def test_tied_documents_scene_text_names_facility(monkeypatch):
     refs = run_writer(monkeypatch, 'scene_tied_documents', previous=SCENE_CITED, scene_text='여민루 기둥을 타고')
     assert refs == [2, 3]
@@ -131,6 +137,7 @@ def test_writer_packet_records_document_names_and_scene_fields():
     doc_a = row('DOC-A', 0, kind='public_catalog')
     other = row('OTHER', 0, kind='audio')
     doc_b = row('DOC-B', 0, kind='public_catalog')
+    facility = {**row('postal:1', 0, kind='public_catalog')}
     regular = row('REG', 0)
     scene0 = [row('S0A', 0, '첫째 발화'), row('S0B', 10, '둘째 발화')]
     scene1 = [row('S1A', 0, '셋째 발화')]
@@ -138,8 +145,11 @@ def test_writer_packet_records_document_names_and_scene_fields():
     refs.engine = SimpleNamespace(writer_packet=lambda rows: ([regular], {}))
     refs.catalog = {'DOC-A': {'place': '여민루', 'place_aliases': ['관아 문']}, 'DOC-B': {}}
     refs.scenes = [scene0, scene1]
+    refs.facilities = {'postal:1': {'receipt': {'header': ['시군구용건물명', '다량배달처명'],
+                                                'row': ['아산1리마을회관', '']}}}
+    refs.catalog['postal:1'] = {'url': 'https://example.test'}
     refs.source_family = lambda r: 'x'
-    turn = {'supplements': [doc_a, other, doc_b], 'photos': [], 'previous_turns': []}
+    turn = {'supplements': [doc_a, other, doc_b, facility], 'photos': [], 'previous_turns': []}
     token = CURRENT.set(turn)
     try:
         final, _ = refs.writer_packet([])
@@ -147,8 +157,9 @@ def test_writer_packet_records_document_names_and_scene_fields():
         CURRENT.reset(token)
     ref_a = final.index(doc_a) + 1
     ref_b = final.index(doc_b) + 1
-    assert turn['document_refs'] == [ref_a, ref_b] and ref_b - ref_a == 2
-    assert turn['document_names'] == {ref_a: ['여민루', '관아 문'], ref_b: []}
+    ref_f = final.index(facility) + 1
+    assert turn['document_refs'] == [ref_a, ref_b, ref_f] and ref_b - ref_a == 2
+    assert turn['document_names'] == {ref_a: ['여민루', '관아 문'], ref_b: [], ref_f: ['아산1리마을회관']}
     assert turn['scene_ids'] == [{'S0A', 'S0B'}, {'S1A'}]
     assert all(r['text'] in turn['scene_texts'][0] for r in scene0)
     assert turn['scene_texts'][1] == '셋째 발화'
