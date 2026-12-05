@@ -64,7 +64,8 @@ def test_quick_reply_makes_no_inner_call_and_has_conversation_shape(monkeypatch)
     trace = result['retrieval_trace']
     assert trace['quick_reply'] == 'greeting' and trace['switches'] == ['quick_replies']
     assert trace['followup_run']['generator_calls'] == []
-    assert session == {'persona': '다온', 'turns': [{'question': '안녕', 'answer': result['answer'], 'citations': []}]}
+    assert session['turns'] == [{'question': '안녕', 'answer': result['answer'], 'citations': []}]
+    assert session['persona'] == '다온' and set(session) == {'persona', 'turns', 'offer'}
     json.dumps(result)
 
 
@@ -619,7 +620,9 @@ def test_quick_turn_matches_a_real_conversation_turn_through_the_real_chain(monk
     quick = guide.ask('안녕', quick_session, persona='아루')
     assert normal['mode'] == quick['mode'] == 'conversation'
     assert set(normal) == set(quick)
-    assert set(normal_session) == set(quick_session) and set(normal_session['turns'][0]) == {'question', 'answer', 'citations', 'source_request'}
+    # a quick reply that offers something also keeps the offer beside the turns
+    assert set(quick_session) - set(normal_session) == {'offer'} and set(normal_session) <= set(quick_session)
+    assert set(normal_session['turns'][0]) == {'question', 'answer', 'citations', 'source_request'}
     assert set(quick_session['turns'][0]) == {'question', 'answer', 'citations'}
     missing = set(normal['retrieval_trace']) - set(quick['retrieval_trace'])
     # Deliberately absent from a quick turn: everything that describes retrieval or the follow-up wire capture.
@@ -669,3 +672,75 @@ def test_plain_wording_suggestion_uses_the_session_history(monkeypatch):
     session = {'persona': '아루', 'turns': [{'question': '가볼 만한 곳 추천해줘', 'answer': 'a', 'citations': []}]}
     result = VisitorGuide(Inner(answer=limit, mode='uncertain')).ask('특산물은?', session, persona='아루')
     assert '가볼 만한 곳 추천해줘' not in result['answer'] and '답해 드릴 수 있어요' in result['answer']
+
+
+# --- fix round 3 -----------------------------------------------------------------------------
+
+def test_offer_is_stored_beside_the_turns_not_in_them(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    session = {}
+    result = VisitorGuide(Inner()).ask('심심해', session, persona='다온')
+    assert session['offer'] == {'question': '재밌는 얘기 해줘', 'answer': result['answer'], 'n': 1}
+    assert set(session['turns'][0]) == {'question', 'answer', 'citations'}
+    VisitorGuide(Inner()).ask('고마워', session, persona='다온')
+    assert 'offer' not in session
+
+
+@pytest.mark.parametrize('yes', ['응', '네', '좋아', '그래', '해줘'])
+def test_bare_yes_accepts_the_offer_and_goes_through_the_pipeline(monkeypatch, yes):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    guide.ask('심심해', session, persona='다온')
+    result = guide.ask(yes, session, persona='다온')
+    assert inner.calls == ['재밌는 얘기 해줘']
+    assert result['retrieval_trace']['accepted_offer'] == {'literal': yes, 'question': '재밌는 얘기 해줘'}
+    assert 'quick_reply' not in result['retrieval_trace']
+    assert session['turns'][-1]['question'] == '재밌는 얘기 해줘'
+
+
+def test_acceptance_for_aru_uses_the_place_question(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    guide.ask('심심해', session, persona='아루')
+    guide.ask('응', session, persona='아루')
+    assert inner.calls == ['가볼 만한 곳 추천해줘']
+
+
+def test_offer_expires_after_another_turn_and_other_answers_are_not_rewritten(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    guide.ask('심심해', session, persona='다온')
+    guide.ask('여민루가 뭐야?', session, persona='다온')
+    result = guide.ask('응', session, persona='다온')
+    assert inner.calls == ['여민루가 뭐야?', '응'] and 'accepted_offer' not in result['retrieval_trace']
+    session = {}
+    guide.ask('심심해', session, persona='다온')
+    guide.ask('알겠어', session, persona='다온')
+    assert inner.calls[-1] == '알겠어'
+
+
+def test_acknowledgement_after_any_question_mark_is_not_closing(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner(answer='여민루예요. 더 알려드릴까요? 필요하면 말해 주세요.')
+    guide = VisitorGuide(inner)
+    session = {'persona': '아루', 'turns': [{'question': 'x', 'answer': '더 알려드릴까요? 필요하면 말해 주세요.', 'citations': []}]}
+    guide.ask('알겠어', session, persona='아루')
+    assert inner.calls == ['알겠어']
+
+
+def test_whatis_only_opens_a_session(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    photo = {'persona': '아루', 'turns': [{'question': '사진 있어?', 'answer': '현장 사진입니다.', 'citations': []}]}
+    guide.ask('이게 뭐야?', photo, persona='아루')
+    assert inner.calls == ['이게 뭐야?']
+    photo = {'persona': '아루', 'turns': [{'question': '사진 있어?', 'answer': '현장 사진입니다.', 'citations': []}]}
+    assert guide.ask('이 사이트 뭐야', photo, persona='아루')['retrieval_trace']['quick_reply'] == 'whatis'
+    assert guide.ask('이게 뭐야?', {}, persona='아루')['retrieval_trace']['quick_reply'] == 'whatis'

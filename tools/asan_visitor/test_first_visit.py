@@ -351,8 +351,8 @@ def test_mood_replies_fit_the_persona():
 @pytest.mark.parametrize('text', ['이게 뭐야?', '이건 뭐예요', '이거 뭐하는 거야', '여기 뭐야', '이 사이트 뭐야', '이 챗봇 뭐야',
                                   'QR 찍고 들어왔는데 이게 뭐야?', '큐알 찍었는데 여기 뭐야', '링크 눌렀는데 이거 뭐하는 거야', '들어왔는데 이게 뭐예요'])
 def test_whatis(text):
-    assert fv.quick_kind(text) == 'whatis'
-    assert fv.quick_kind(text, mid_topic=True) is None
+    assert fv.quick_kind(text, first_turn=True) == 'whatis'
+    assert fv.quick_kind(text, mid_topic=True, first_turn=True) is None
 
 
 @pytest.mark.parametrize('text', ['여기 뭐하는 데야?', '여기가 어디야?', '여기 뭐 있어?', '이게 뭐야 여민루?', '이 건물 뭐야'])
@@ -431,7 +431,7 @@ def test_d3_redundant_limit_is_dropped():
 
 def test_d4_jargon_outside_quotes():
     assert fv.plain('이장 번호는 이 발췌에서 확인하기 어려워요.', 'partial') == '이장 번호는 제가 가진 기록에서 확인하기 어려워요.'
-    assert fv.plain('이 발췌는 짧아요.', 'answer') == '이 기록는 짧아요.'
+    assert fv.plain('이 발췌는 짧아요.', 'answer') == '이 기록은 짧아요.'
     assert fv.plain('“이 발췌에서”라고 해요.', 'answer') == '“이 발췌에서”라고 해요.'
 
 
@@ -451,3 +451,67 @@ def test_d5_limit_before_the_visit_note():
               '‘주차’에 관해서는 이 발췌에서 확인하기 어려워요.')
     out = fv.plain(answer, 'partial', '아루')
     assert out.index('주차에 대해서는') < out.index('가기 전에 한 번')
+
+
+# --- fix round 3 -----------------------------------------------------------------------------
+
+def test_d3_needs_two_topic_words_all_present_and_a_records_negative():
+    one_word = '주차장 옆 매점은 지금은 없어요. ‘주차’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    assert fv.plain(one_word, 'partial').endswith('주차에 대해서는 제가 가진 기록에서 찾지 못했어요.')
+    plain_absence = '예전에는 버스가 없어요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    assert fv.plain(plain_absence, 'partial').endswith('버스 시간표에 대해서는 제가 가진 기록에서 찾지 못했어요.')
+    partial_words = '버스 노선은 제가 가진 기록에서 확인되지 않아요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    assert '시간표에 대해서는' in fv.plain(partial_words, 'partial')
+    substring = '시간표가 기록에 없어요. 버스터미널은 있어요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    assert '시간표에 대해서는' in fv.plain(substring, 'partial')
+    real = ('아산1리 이장 개인 전화번호는 제가 가진 기록에서 확인되지 않아요. 면사무소 번호는 있어요. '
+            '‘이장 개인 전화번호’에 관해서는 이 발췌에서 확인하기 어려워요.')
+    assert fv.plain(real, 'partial', '아루') == ('아산1리 이장 개인 전화번호는 제가 가진 기록에서 확인되지 않아요. 면사무소 번호는 있어요.')
+    assert fv.plain('이장 개인 전화번호는 자료에 없어요. ‘이장 전화번호’에 관해서는 이 발췌에서 확인하기 어려워요.', 'partial').count('찾지 못') == 0
+
+
+@pytest.mark.parametrize('text', ['이게 뭐야?', '여기 뭐야?', '이건 뭐예요?', '향교 사진 찍었는데 이게 뭐야', '여민루 왔는데 이게 뭐야'])
+def test_generic_whatis_needs_the_first_turn_and_a_real_arrival_clause(text):
+    assert fv.quick_kind(text, first_turn=False) is None
+    if '왔는데' in text or '찍었는데' in text:
+        assert fv.quick_kind(text, first_turn=True) is None
+
+
+@pytest.mark.parametrize('text', ['이게 뭐야?', '여기 뭐야?', 'QR 찍고 들어왔는데 이게 뭐야?', '링크 눌렀는데 이게 뭐야', '주소 치고 접속했는데 여기 뭐야'])
+def test_generic_whatis_on_the_first_turn(text):
+    assert fv.quick_kind(text, first_turn=True) == 'whatis'
+
+
+@pytest.mark.parametrize('text', ['이 사이트 뭐야', '이 챗봇 뭐야', '이 페이지 뭐야?'])
+def test_service_whatis_on_any_turn_without_citations(text):
+    assert fv.quick_kind(text, first_turn=False) == 'whatis'
+    assert fv.quick_kind(text, mid_topic=True, first_turn=False) is None
+
+
+def test_offered_questions():
+    assert fv.offered_question('mood', '다온', '심심해') == '재밌는 얘기 해줘'
+    assert fv.offered_question('mood', '아루', '심심해') == '가볼 만한 곳 추천해줘'
+    assert fv.offered_question('mood', '아루', '배고파') == '맛집 있어?'
+    assert fv.offered_question('greeting', '아루') == '아산1리가 어디야?'
+    assert fv.offered_question('closing', '아루', '고마워') is None and fv.offered_question('identity', '아루') is None
+    for text in ['응', '네', '넵', '좋아', '그래', '어', 'ㅇㅇ', '해줘', '들려줘', '좋아요']:
+        assert fv.is_accept(text)
+    assert not fv.is_accept('여민루가 뭐야?') and not fv.is_accept('네 그런데 향교는?')
+
+
+@pytest.mark.parametrize('text', ['이 발췌는 짧아요.', '이 발췌가 짧아요.', '이 발췌를 봐요.', '이 발췌로는 몰라요.', '이 발췌에는 없어요.', '이 발췌도 있어요.'])
+def test_d4_particles_follow_the_new_noun(text):
+    expected = {'이 발췌는 짧아요.': '이 기록은 짧아요.', '이 발췌가 짧아요.': '이 기록이 짧아요.', '이 발췌를 봐요.': '이 기록을 봐요.',
+                '이 발췌로는 몰라요.': '이 기록으로는 몰라요.', '이 발췌에는 없어요.': '이 기록에는 없어요.', '이 발췌도 있어요.': '이 기록도 있어요.'}
+    assert fv.plain(text, 'answer') == expected[text]
+
+
+def test_d4_and_d1_skip_every_kind_of_quotation():
+    for text in ['‘이 발췌에서’ 라고 했어요.', '"이 발췌" 라고 했어요.', '“이 발췌”라고 했어요.', '‘방문객이 물은’ 말이에요.']:
+        assert fv.plain(text, 'answer') == text
+
+
+@pytest.mark.parametrize('text', ['고맙다', 'ㄱㅅㄱㅅ', '네 감사합니다', '감사합니다 수고하세요', '갈게요 고마워요'])
+def test_more_closing_forms(text):
+    assert fv.quick_kind(text, mid_topic=True, after_question=True) == 'closing'
+    assert fv.closing_kind(text) in {'thanks', 'bye'}

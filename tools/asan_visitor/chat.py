@@ -809,7 +809,8 @@ class VisitorGuide:
         try:
             last = previous[-1] if previous else {}
             kind = first_visit.quick_kind(question, mid_topic=bool(last.get('citations')),
-                                          after_question=str(last.get('answer', '')).rstrip().endswith('?'))
+                                          after_question='?' in str(last.get('answer', '')) or bool(self._offer(session, previous)),
+                                          first_turn=not previous)
             if kind is None or not isinstance(graph, bool):
                 return None
             answer = first_visit.quick_reply(kind, name, question)
@@ -818,11 +819,26 @@ class VisitorGuide:
         if session is not None:
             session.update(persona=name, turns=[*previous[-(archive.HISTORY_TURNS - 1):],
                                                 {'question': question.strip(), 'answer': answer, 'citations': []}])
+            # The offer lives beside the turns, not in them: the turn records feed the resolver prompt.
+            offered = first_visit.offered_question(kind, name, question)
+            if offered:
+                session['offer'] = {'question': offered, 'answer': answer, 'n': len(session['turns'])}
+            else:
+                session.pop('offer', None)
         return {'persona': name, 'mode': 'conversation', 'answer': answer, 'items': [], 'media': [],
                 'retrieval_trace': {'switches': on, 'quick_reply': kind, 'packet_ids': [], 'writer_eligible': [],
                                     'rejected_out_of_packet_claims': 0, 'presentation': {'request': 'text', 'map': 'none', 'photo': 0},
                                     'followup_run': {'generator_calls': [], 'raw_trace_saved': False},
                                     'elapsed_seconds': 0.0}}
+
+    @staticmethod
+    def _offer(session, previous):
+        """The question the bot's last quick reply offered, while that reply is still the last turn."""
+        offer = (session or {}).get('offer')
+        if (isinstance(offer, dict) and previous and len(previous) == offer.get('n')
+                and previous[-1].get('answer') == offer.get('answer')):
+            return offer.get('question')
+        return None
 
     def _story_context(self, previous):
         """Did the last cited answer tell a story (a story request, a story word in the question, or oral evidence)?"""
@@ -866,7 +882,14 @@ class VisitorGuide:
         name = archive.guide_name(persona or (session or {}).get('persona'))
         previous = (session or {}).get('turns', []) if (session or {}).get('persona') == name else []
         history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
+        accepted = None
         if 'quick_replies' in on:
+            offered = self._offer(session, previous)
+            if offered and first_visit.is_accept(question):
+                accepted = {'literal': question, 'question': offered}
+                question = offered
+                history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
+        if accepted is None and 'quick_replies' in on:
             quick = self._quick_reply(question, session, name, previous, graph, on)
             if quick is not None:
                 return quick
@@ -894,6 +917,8 @@ class VisitorGuide:
             with self._forced_resolve(forced, previous):
                 result=self.guide.ask(question,session,persona=persona,graph=graph)
             result['retrieval_trace']['switches'] = on
+            if accepted:
+                result['retrieval_trace']['accepted_offer'] = accepted
             scope = turn['scope'].describe()
             result['retrieval_trace']['source_request'] = scope
             if 'narrator_released' in turn:

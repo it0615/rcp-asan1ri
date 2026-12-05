@@ -138,20 +138,24 @@ REALTIME_LOOSE = _rx(
     _WPREFIX + r'(?:온도|체감온도|강수량)(?:는|가|이)?' + _WEND + '?',
 )
 
-_THANKS = (r'(?:많이|정말|진짜|너무)?(?:고마워|고맙습니다|고맙네요|감사합니다|감사해요|감사드려요|감사드립니다|감사|ㄱㅅ|땡큐|땡스|'
+_THANKS = (r'(?:많이|정말|진짜|너무)?(?:고마워|고맙다|고맙습니다|고맙네요|감사합니다|감사해요|감사드려요|감사드립니다|감사|(?:ㄱㅅ)+|땡큐|땡스|'
            r'thanks|thankyou|thx)(?:많이|정말|요)?')
 _BYE = (r'(?:안녕히(?:계세요|가세요|계십시오|가십시오)|잘있어|잘가|바이(?:바이)?|수고해|수고하세요|수고했어|다음에봐|또봐|굿바이|'
         r'bye(?:bye)?|이만갈게|갈게)(?:요)?')
 THANKS = re.compile(_THANKS)
 BYE = re.compile(_BYE)
+CLOSING = re.compile(r'(?:응|네|넵|예)?(?:' + _THANKS + '|' + _BYE + r')(?:' + _THANKS + '|' + _BYE + ')?')
 ACK = re.compile(r'(?:응+|네+|넵+|넹|넴|예|웅|ㅇ+|알겠어(?:요)?|알겠습니다|알았어(?:요)?|알았습니다|오키|오케이|ㅇㅋ|ok|okay)')
 MOOD = re.compile(r'(?:심심(?:해|하다|하네|한데)?|지루(?:해|하다|하네)|외로워|외롭다|외롭네|우울해|우울하다|졸려|졸리다|'
                   r'배고파|배고프다|배고프네|피곤해|피곤하다)')
-_ARRIVE = (r'(?:[가-힣a-z0-9]*?(?:qr|큐알|링크)[가-힣a-z0-9]*?(?:는데|더니|고|서)|'
-           r'[가-힣]*?(?:들어왔|눌렀|찍었|왔|스캔했)(?:는데|더니))')
-_TARGET = (r'(?:이게|이건|이거|여기|여긴|이사이트|이사이트는|이챗봇|이챗봇은|이앱|이서비스|이페이지|이화면|이홈페이지)(?:가|는|은)?')
+_ARRIVE = (r'(?:[가-힣a-z0-9]*?(?:qr|큐알|링크|주소|사이트|페이지)[가-힣a-z0-9]*?(?:는데|더니|고|서)|'
+           r'[가-힣]*?(?:들어왔|눌렀|접속했)(?:는데|더니))')
+_SERVICE = r'(?:이사이트|이챗봇|이앱|이서비스|이페이지|이화면|이홈페이지)(?:가|는|은)?'
+_GENERIC = r'(?:이게|이건|이거|여기|여긴)(?:가|는|은)?'
 _WHATIS = (r'(?:뭐(?:야|예요|에요|지|죠|냐|니|하는(?:거|것|사이트|앱|서비스)(?:야|예요|에요|죠|인가요|냐|니)?)|뭔가요|뭡니까)')
-WHATIS = re.compile(r'(?:' + _ARRIVE + r')?' + _TARGET + _WHATIS)
+# Naming the service explicitly works on any turn without citations; "이게 뭐야?" only opens a session.
+WHATIS_SERVICE = re.compile(r'(?:' + _ARRIVE + r')?' + _SERVICE + _WHATIS)
+WHATIS = re.compile(r'(?:' + _ARRIVE + r')?' + _GENERIC + _WHATIS)
 
 _STORY_F = r'(?:얘기|이야기|옛날얘기|옛날이야기|옛이야기|옛얘기|스토리|썰|일화|사연|경험담)'
 _STORY_A = r'(?:거|것|건|걸)'
@@ -218,7 +222,7 @@ def story_context(previous, kind_of=None):
     return False
 
 
-def quick_kind(question, mid_topic=False, after_question=False):
+def quick_kind(question, mid_topic=False, after_question=False, first_turn=None):
     """greeting | identity | help | realtime | closing | mood | whatis, or None when the utterance is more than the move.
 
     mid_topic is True when the previous turn cited records: forms without an explicit self or now anchor
@@ -230,9 +234,12 @@ def quick_kind(question, mid_topic=False, after_question=False):
         if not k:
             return None
         table = [('greeting', GREETING), ('identity', IDENTITY_ANCHORED), ('help', HELP_ANCHORED),
-                 ('realtime', REALTIME_ANCHORED), ('closing', THANKS), ('closing', BYE), ('mood', MOOD)]
+                 ('realtime', REALTIME_ANCHORED), ('closing', CLOSING), ('mood', MOOD)]
         if not mid_topic:
-            table += [('identity', IDENTITY_LOOSE), ('help', HELP_LOOSE), ('realtime', REALTIME_LOOSE), ('whatis', WHATIS)]
+            table += [('identity', IDENTITY_LOOSE), ('help', HELP_LOOSE), ('realtime', REALTIME_LOOSE),
+                      ('whatis', WHATIS_SERVICE)]
+            if first_turn is None or first_turn:
+                table.append(('whatis', WHATIS))
             if not after_question:
                 table.append(('closing', ACK))
         for kind, pattern in table:
@@ -244,11 +251,8 @@ def quick_kind(question, mid_topic=False, after_question=False):
 
 
 def closing_kind(question):
-    k = key(question)
-    for name, pattern in (('thanks', THANKS), ('bye', BYE)):
-        if any(pattern.fullmatch(f) for f in _forms(k)):
-            return name
-    return 'ack'
+    return 'thanks' if re.search('고마|고맙|감사|ㄱㅅ|땡큐|땡스|thank|thx', key(question)) else \
+        ('bye' if any(BYE.search(f) for f in _forms(key(question))) else 'ack')
 
 
 def mood_kind(question):
@@ -317,6 +321,32 @@ _MOOD_HUNGRY = {
     '아루': '‘맛집 있어?’라고 물어보시면 기록에 있는 곳을 알려드려요.',
     '다온': '‘맛집 있어?’라고 물어보시면 기록에 있는 곳을 알려드려요. 아니면 옛이야기를 하나 들려드릴까요?',
 }
+
+
+_OFFERED = {'아루': '가볼 만한 곳 추천해줘', '다온': '재밌는 얘기 해줘'}
+_FIRST_EXAMPLE = {'아루': '아산1리가 어디야?', '다온': '재밌는 옛이야기 하나 들려줘'}
+ACCEPT = re.compile(r'(?:응+|네+|넵+|넹|예|어|웅|ㅇ+|좋아|좋아요|그래|그래요|그래그래|해줘|해줘요|들려줘|들려줘요|부탁해|부탁해요|오케이|ㅇㅋ|ok|okay)')
+
+
+def offered_question(kind, persona, question=None):
+    """The example question a quick reply of this kind offers (None when it offers nothing specific)."""
+    name = _persona(persona)
+    if kind == 'mood':
+        return '맛집 있어?' if mood_kind(question or '') == 'hungry' else _OFFERED[name]
+    if kind == 'realtime':
+        return _OFFERED[name]
+    if kind in ('greeting', 'help', 'whatis'):
+        return _FIRST_EXAMPLE[name]
+    return None
+
+
+def is_accept(question):
+    """A bare yes to the bot's own offer."""
+    try:
+        k = key(question) or ''.join(normalise(question).split()).lower()  # a bare 어 is stripped as a filler
+        return bool(k) and any(ACCEPT.fullmatch(f) for f in _forms(k))
+    except Exception:
+        return False
 
 
 def quick_reply(kind, persona, question=None):
@@ -482,7 +512,10 @@ _LIMITS = re.compile(
 _K2 = '더 자세한 내용은 기록에서 확인하지 못했어요.'
 _K3 = '지금도 그런지는 가기 전에 한 번 확인해 보세요.'
 _K4 = '그건 제가 가진 기록에서 찾지 못했어요.'
-_NEGATIVE = re.compile(r'확인되지 않|확인하기 어렵|찾지 못|나와 있지 않|적혀 있지 않|없습니다|없어요')
+_QUOTED_OTHER = re.compile(r'‘[^’]*’|"[^"]*"')
+_EXCERPT = re.compile(r'이 발췌(?P<j>에는|에|로는|으로는|는|가|를|도|은|이|을|와|과|의)?')
+_PARTICLE = {'는': '은', '가': '이', '를': '을', '로는': '으로는'}
+_NEGATIVE = re.compile(r'확인되지 않|확인하기 어렵|찾지 못|나와 있지 않|적혀 있지 않|기록에 없|자료에 없')
 _FRAME_SENTENCE = re.compile(r'(?: |^)(?:해당 기록에는|인터뷰 당시 한 주민은|인터뷰 당시의 발화에는|해당 지면의 잠정 OCR 판독에는|'
                              r'오늘 날짜의 현장 기록에는) \d+(?:라고 나와요|라고 말했어요|라는 말이 나와요)\.')
 MAX_FRAMES = 3
@@ -512,12 +545,15 @@ def _words(topic):
 
 
 def _redundant(topic, content):
-    """A content sentence already says the same absence: negative marker plus half of the topic's words."""
+    """A content sentence already says the same absence: it names every one of at least two topic words
+    (whole words, a trailing particle allowed) and says the records or the knowledge lack it."""
     words = _words(topic)
-    if not words:
+    if len(words) < 2:
         return False
+    whole = [re.compile(r'(?<![가-힣A-Za-z0-9])' + re.escape(w) + r'(?:은|는|이|가|을|를|의|도|에|에서|로|으로|와|과|만)?(?![가-힣])')
+             for w in words]
     for sentence in re.split(r'(?<=[.!?])\s+', content):
-        if _NEGATIVE.search(sentence) and 2 * sum(w in sentence for w in words) >= len(words):
+        if _NEGATIVE.search(sentence) and all(rx.search(sentence) for rx in whole):
             return True
     return False
 
@@ -532,7 +568,6 @@ def _plain(answer, mode, persona, asked=(), turns=0):
 
     # Quotations are masked first: nothing inside them is edited, and a lead-in is only a lead-in outside one.
     text = _LEAD_IN.sub(r'\1', _QUOTED.sub(hide, text))
-    text = text.replace('방문객이 물은', '물으신')
     frames = list(_FRAME_SENTENCE.finditer(text))
     if len(frames) > MAX_FRAMES:
         for m in reversed(frames[MAX_FRAMES:]):
@@ -590,7 +625,9 @@ def _plain(answer, mode, persona, asked=(), turns=0):
                         cursor += 1
             out.append(text[cursor:])
             text = ''.join(out).rstrip(' \t') if cursor >= len(text) else ''.join(out)
-    text = text.replace('이 발췌에서', '제가 가진 기록에서').replace('이 발췌', '이 기록')
+    text = _QUOTED_OTHER.sub(hide, text)
+    text = text.replace('방문객이 물은', '물으신').replace('이 발췌에서', '제가 가진 기록에서')
+    text = _EXCERPT.sub(lambda m: '이 기록' + _PARTICLE.get(m['j'] or '', m['j'] or ''), text)
     return re.sub('(\\d+)', lambda m: held[int(m.group(1))], text)
 
 
