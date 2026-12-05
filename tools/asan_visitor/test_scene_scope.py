@@ -118,3 +118,37 @@ def test_delegated_story_branch_unchanged(monkeypatch, switches):
                                       'scene_followup_only,scene_tied_documents'])
 def test_book_scene_branch_unchanged(monkeypatch, switches):
     assert run_writer(monkeypatch, switches, scene=5) == [1, 2, 3, 4, 5]
+
+
+def row(ident, start, text='', kind='audio'):
+    return {'id': ident, 'start': start, 'end': start + 5, 'text': text, 'kind': kind,
+            'evidence_id': 'ev-' + ident, 'revision_id': 'rev'}
+
+
+def test_writer_packet_records_document_names_and_scene_fields():
+    from types import SimpleNamespace
+    from tools.asan_visitor.chat import VisitorReferences
+    doc_a = row('DOC-A', 0, kind='public_catalog')
+    other = row('OTHER', 0, kind='audio')
+    doc_b = row('DOC-B', 0, kind='public_catalog')
+    regular = row('REG', 0)
+    scene0 = [row('S0A', 0, '첫째 발화'), row('S0B', 10, '둘째 발화')]
+    scene1 = [row('S1A', 0, '셋째 발화')]
+    refs = object.__new__(VisitorReferences)
+    refs.engine = SimpleNamespace(writer_packet=lambda rows: ([regular], {}))
+    refs.catalog = {'DOC-A': {'place': '여민루', 'place_aliases': ['관아 문']}, 'DOC-B': {}}
+    refs.scenes = [scene0, scene1]
+    refs.source_family = lambda r: 'x'
+    turn = {'supplements': [doc_a, other, doc_b], 'photos': [], 'previous_turns': []}
+    token = CURRENT.set(turn)
+    try:
+        final, _ = refs.writer_packet([])
+    finally:
+        CURRENT.reset(token)
+    ref_a = final.index(doc_a) + 1
+    ref_b = final.index(doc_b) + 1
+    assert turn['document_refs'] == [ref_a, ref_b] and ref_b - ref_a == 2
+    assert turn['document_names'] == {ref_a: ['여민루', '관아 문'], ref_b: []}
+    assert turn['scene_ids'] == [{'S0A', 'S0B'}, {'S1A'}]
+    assert all(r['text'] in turn['scene_texts'][0] for r in scene0)
+    assert turn['scene_texts'][1] == '셋째 발화'

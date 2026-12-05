@@ -282,11 +282,14 @@ class VisitorReferences:
         positions = {(r['id'],r['start'],r['end']):i for i,r in enumerate(final,1)}
         CURRENT.get()['regular_refs'] = len(final)
         turn = CURRENT.get()
-        turn['document_refs'] = [positions[(r['id'],r['start'],r['end'])] for r in turn['supplements']
-                                 if r['kind']=='public_catalog']
+        turn['document_refs'] = []
         turn['document_names'] = {}
-        for ref, row in zip(turn['document_refs'], [r for r in turn['supplements'] if r['kind']=='public_catalog']):
+        for row in turn['supplements']:
+            if row['kind'] != 'public_catalog':
+                continue
+            ref = positions[(row['id'],row['start'],row['end'])]
             record = self.catalog.get(row['id']) or {}
+            turn['document_refs'].append(ref)
             turn['document_names'][ref] = [name for name in [record.get('place'), *(record.get('place_aliases') or [])] if name]
         photo_refs = {}
         for photo in turn['photos']:
