@@ -16,6 +16,16 @@ from tools.asan_ontology.archive_path import archive_path
 from tools.asan_ontology_followup.chat import GROUP_NOTE, STAGE, open_followup
 
 CURRENT = ContextVar('visitor_turn')
+
+
+def _enabled(name):
+    """A switch as snapshotted at the start of this turn; the live environment only outside an ask."""
+    snapshot = CURRENT.get().get('switches')
+    if snapshot is None:
+        return switches.enabled(name)
+    if name not in switches.NAMES:
+        raise ValueError('unknown visitor switch: ' + name)
+    return name in snapshot
 PRESENTATION = archive._object({
     'request': {'enum': ['text', 'assets_only', 'assets_with_text']},
     'map': {'enum': ['none', 'local_map', 'no_match']},
@@ -177,7 +187,7 @@ class VisitorReferences:
             if scope.content == 'recollection' and scope.narrator != 'any' and scope.allows('project_interview'):
                 prior = self.prior_narrators(turn['previous_turns'])
                 turn['prior_narrators'] = prior
-                if switches.enabled('narrator_release'):
+                if _enabled('narrator_release'):
                     scope, prior, released = scope_rules.release_narrator(scope, prior)
                     if released:
                         del turn['prior_narrators']
@@ -221,7 +231,7 @@ class VisitorReferences:
                 bound = self.resolve(r['id'],0,min(len(r['text']),280))
                 bound['channels'] = ['visitor_reference']
                 selected.append(bound)
-        lots = anchor_row.anchors(original) if switches.enabled('anchor_row') else []
+        lots = anchor_row.anchors(original) if _enabled('anchor_row') else []
         found = anchor_row.find_rows(self.engine.index, lots) if lots else []
         if found:
             # The cited row, not the whole table record, must carry a lot-number answer.
@@ -534,7 +544,7 @@ class VisitorWriter:
         selection['scene'] = index if use else 0
         allowed = set(range(1, limit+1))
         if use:
-            keep_regular = (switches.enabled('scene_followup_only') and
+            keep_regular = (_enabled('scene_followup_only') and
                             not scope_rules.is_followup(turn['previous_turns'], turn['scene_ids'][index-1]))
             if not scenes.SCENES[index-1].oral:
                 # A topical reference to a book page is a search hint. The reader
@@ -554,7 +564,7 @@ class VisitorWriter:
             elif keep_regular:
                 # A first question is not a follow-up to the scene: keep regular retrieval and add the scene.
                 allowed = allowed | use
-            elif switches.enabled('scene_tied_documents'):
+            elif _enabled('scene_tied_documents'):
                 tied = scope_rules.tied_documents({ref: turn['document_names'][ref] for ref in turn['document_refs']},
                                                   turn['scene_texts'][index-1], data['question'])
                 allowed = use | tied
@@ -565,7 +575,7 @@ class VisitorWriter:
             allowed &= turn['narrator_refs']
         if selected_photos:
             allowed = {ref for ref in allowed if families[ref]!='photo' or ref in selected_photos}
-        anchor_spans = turn.get('anchor_ref_spans') if switches.enabled('anchor_row') else None
+        anchor_spans = turn.get('anchor_ref_spans') if _enabled('anchor_row') else None
         if anchor_spans:
             # A record that holds the asked lot number is offered only where it overlaps that row.
             allowed = {ref for ref in allowed if anchor_spans.get(ref, True)}
@@ -586,7 +596,7 @@ class VisitorWriter:
             episodes = [episode for episode in episodes
                 if all(part['ref'] in allowed for part in episode['parts'])
                 and all(ref in allowed for ref in episode['anchor_refs'])]
-        if switches.enabled('adjacent_utterances'):
+        if _enabled('adjacent_utterances'):
             groups, turn['adjacent_moved'] = writer_order.adjacent_with_count(groups, episodes)
         payload = {**data, 'sources': groups}
         doc_intent = turn.get('document_intent')
@@ -695,7 +705,8 @@ class VisitorGuide:
         name = archive.guide_name(persona or (session or {}).get('persona'))
         previous = (session or {}).get('turns', []) if (session or {}).get('persona') == name else []
         history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
-        turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend}
+        turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend,
+                'switches': on}
         token=CURRENT.set(turn)
         try:
             if 'graph_off' in on:

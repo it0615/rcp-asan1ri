@@ -72,3 +72,28 @@ def test_unavailable_result_still_has_switches(monkeypatch):
     result = VisitorGuide(inner).ask('q')
     assert result['mode'] == 'unavailable'
     assert result['retrieval_trace']['switches'] == ['anchor_row']
+
+
+def test_ask_uses_one_switch_snapshot_even_if_env_changes_mid_turn(monkeypatch):
+    from types import SimpleNamespace
+    from tools.asan_visitor.chat import CURRENT, VisitorGuide, _enabled
+
+    seen = {}
+
+    class Inner:
+        retriever = SimpleNamespace(engine=SimpleNamespace(facilities={}))
+        generator = SimpleNamespace(backend=SimpleNamespace(backend='fake'))
+
+        def ask(self, question, session=None, *, persona=None, graph=True):
+            monkeypatch.setenv('ASAN_VISITOR_SWITCHES', 'adjacent_utterances,graph_off')
+            seen['anchor_row'] = _enabled('anchor_row')
+            seen['adjacent'] = _enabled('adjacent_utterances')
+            seen['graph'] = graph
+            CURRENT.get()['scope'] = SimpleNamespace(describe=lambda: {})
+            return {'persona': 'p', 'mode': 'answer', 'answer': 'a', 'items': [], 'media': [],
+                    'retrieval_trace': {'packet_ids': []}}
+
+    monkeypatch.setenv('ASAN_VISITOR_SWITCHES', 'anchor_row')
+    result = VisitorGuide(Inner()).ask('q')
+    assert seen == {'anchor_row': True, 'adjacent': False, 'graph': True}
+    assert result['retrieval_trace']['switches'] == ['anchor_row']
