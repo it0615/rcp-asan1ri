@@ -456,17 +456,17 @@ _ORAL_CONTENT = {'recollection', 'traditional_narrative'}
 def oral_turn(turn, kind_of=None):
     """Did this turn cite oral evidence (resident interview or folklore recording)?
 
-    Two signals: a cited id whose stored kind is audio, or a source request for a recollection or traditional
-    narrative that produced citations. A free-choice story is often cited from the regular packet, not from one
-    of the fixed scenes, so scene membership alone is not enough.
+    All of: citations exist, every cited id is an audio (interview or recording) row, and the stored source
+    request asked for a recollection or a traditional narrative. A turn that cited any document, book or
+    public record is not an oral turn. (Fixed scenes are recognised separately by `scene_chain`.)
     """
     try:
         ids = [a.get('id') for a in (turn.get('citations') or []) if isinstance(a, dict) and a.get('id')]
         if not ids:
             return False
-        if (turn.get('source_request') or {}).get('content') in _ORAL_CONTENT:
-            return True
-        return bool(kind_of) and any(kind_of(i) == 'audio' for i in ids)
+        if (turn.get('source_request') or {}).get('content') not in _ORAL_CONTENT:
+            return False
+        return bool(kind_of) and all(kind_of(i) == 'audio' for i in ids)
     except Exception:
         return False
 
@@ -558,9 +558,9 @@ _LIMITS = re.compile(
 _K2 = '더 자세한 내용은 기록에서 확인하지 못했어요.'
 _K3 = '지금도 그런지는 가기 전에 한 번 확인해 보세요.'
 _K4 = '그건 제가 가진 기록에서 찾지 못했어요.'
-_QUOTED_OTHER = re.compile(r'‘[^’]*’|"[^"]*"')
+_QUOTED_OTHER = re.compile(r'‘[^’]*’|"[^"]*"|\'[^\']*\'')
 # Quotations of a source: nothing inside them is ever edited. A ‘X’ followed by the limit wording is the topic of rule 1.
-_MASKED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|〈[^〉]*〉|‘[^’]*’(?!에 관해서는 이 발췌에서)')
+_MASKED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|〈[^〉]*〉|"[^"]*"|\'[^\']*\'|‘[^’]*’(?!에 관해서는 이 발췌에서)')
 _EXCERPT = re.compile(r'이 발췌(?P<j>[가-힣]{0,6})(?![가-힣])')
 # What follows 기록 (a consonant-final noun) for each tail we know; any other tail leaves the sentence unedited.
 _TAILS = {
@@ -615,7 +615,7 @@ def _quotes_ok(text):
     return depth == 0
 
 
-_MARKER = re.compile(r'[ \t]*\[[가-힣]{1,6}\][ \t]*')
+_MARKER = re.compile(r'[ \t]*\[(?:청취 ?불명|불명|웃음|겹침|침묵|박수|기침|잡음|중략)\][ \t]*')
 _NOT_FOUND = re.compile(r'(?:확인하기 어려워요|확인하기 어렵습니다|확인되지 않(?:았어요|아요|았습니다|습니다)|찾지 못(?:했어요|했습니다|해요)|'
                         r'언급이 없(?:어요|습니다)|나와 있지 않(?:아요|습니다)|기록에 없(?:어요|습니다)|자료에 없(?:어요|습니다))[.]?$')
 _ADJACENT_FRAME = re.compile('(해당 기록에는 )(\\d+)(라고 나와요\\.)')
@@ -689,8 +689,11 @@ def _plain(answer, mode, persona, asked=(), turns=0):
     # Quotations are masked first: nothing inside them is edited, and a lead-in is only a lead-in outside one.
     text = _LEAD_IN.sub(r'\1', _MASKED.sub(hide, text))
     if _MARKER.search(text):
-        # Transcription markers such as [청취불명] are not for visitors.
-        text = _MARKER.sub(' ', text).strip(' \t')
+        # Listed transcription markers such as [청취불명] are not for visitors (quotations are already masked).
+        cleaned = re.sub(r' {2,}', ' ', re.sub(r' +([.,!?])', r'\1', _MARKER.sub(' ', text))).strip(' \t')
+        if not ''.join(re.sub('\ue000\\d+\ue001', 'x', cleaned).split()):
+            return answer
+        text = cleaned
     frames = list(_FRAME_SENTENCE.finditer(text))
     if len(frames) > MAX_FRAMES:
         for m in reversed(frames[MAX_FRAMES:]):
@@ -719,8 +722,8 @@ def _plain(answer, mode, persona, asked=(), turns=0):
                 seen_three = seen_three or keep
             elif kind == 2 and 1 in kinds:
                 keep = False
-            elif kind == 1 and before and any(_NOT_FOUND.search(x) for x in before):
-                # A content sentence already says it was not found.
+            elif kind == 1 and _absent_before(text[:m.start()]):
+                # The sentence right before already says, about the records, that it was not found.
                 keep = False
                 said_absent = True
             elif kind == 1 and not contentless and _redundant(m['x'], rest):
@@ -766,6 +769,12 @@ def _plain(answer, mode, persona, asked=(), turns=0):
         if extra:
             text = text.rstrip() + ' ' + extra
     return _restore(text, held)
+
+
+def _absent_before(head):
+    sentences = [x for x in re.split(r'(?<=[.!?])\s+', head.strip()) if x]
+    last = sentences[-1] if sentences else ''
+    return bool(not _LIMITS.search(last) and _NOT_FOUND.search(last) and re.search('기록|자료|발췌', last))
 
 
 def _adjacent_frames(text):

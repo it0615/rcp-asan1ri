@@ -429,9 +429,10 @@ def test_story_filter_keeps_the_ranked_sources_container(monkeypatch):
 class WriterInner(Inner):
     """An inner chat whose answer step runs the real VisitorWriter over a canned packet."""
 
-    def __init__(self, scene=0, scene_extra=False, **state):
+    def __init__(self, scene=0, scene_extra=False, episodes=None, **state):
         super().__init__(answer='이번에 찾은 자료로는 물으신 내용을 확인하기 어려워요.', mode='uncertain', hook=self._write)
         self.scene, self.scene_extra, self.state, self.sent = scene, scene_extra, state, []
+        self.episodes = episodes or []
 
     def _write(self, turn):
         question = self.calls[-1]
@@ -448,7 +449,7 @@ class WriterInner(Inner):
         turn.update(photos=[], regular_refs=5, scene_refs=refs, scene_ids=ids, scene_texts=['', SCENE_TEXT, '', '', ''],
                     document_refs=[3, 4], document_names={3: [], 4: []}, photo_refs={}, families={**FAMILIES, 6: 'project_interview'},
                     span_origins=origins, scope=SourceRequest((), (), '이야기', self.scene))
-        data = {'question': question, 'recent_dialogue': [], 'oral_episodes': [], 'sources': sources}
+        data = {'question': question, 'recent_dialogue': [], 'oral_episodes': self.episodes, 'sources': sources}
         backend = Backend()
         inner = backend.generate_json
 
@@ -838,19 +839,48 @@ def test_offer_off_leaves_the_session_alone(monkeypatch):
     assert 'offer' in session
 
 
-def test_elaboration_after_a_free_choice_oral_story_is_handled(monkeypatch):
-    """The trace: the story came from the regular packet, not a fixed scene; the bare follow-up must not reach the planner."""
+def _episode(scene, *pairs):
+    return {'scene_id': scene, 'parts': [{'ref': r, 'evidence_id': e} for r, e in pairs], 'anchor_refs': [pairs[0][0]]}
+
+
+AUDIO = {'EV1': ('audio', 'reviewed_resident'), 'SEG-S2': ('audio', 'reviewed_resident'), 'EV3': ('catalog', 'x'),
+         'EV4': ('catalog', 'x'), 'EV5': ('audio', 'reviewed_resident'), SCENE_ID: ('audio', 'reviewed_resident')}
+
+
+def oral_session(*ids, content='recollection'):
+    return {'persona': '다온', 'turns': [{'question': '기억에 남는 거 있어?', 'answer': 'a', 'citations': [{'id': i} for i in ids],
+                                        'source_request': {'content': content, 'scene': 1, 'include': ['project_interview']}}]}
+
+
+def test_elaboration_after_a_free_choice_oral_story_stays_inside_the_told_scene(monkeypatch):
+    """Trace shape: told from the regular packet; other interview rows and public records are present."""
     env(monkeypatch, 'elaborate_previous')
-    inner = WriterInner(scene=1)
-    session = {'persona': '다온', 'turns': [{'question': '기억에 남는 거 있어?', 'answer': 'a',
-                                           'citations': [{'id': 'EV3'}, {'id': 'EV4'}],
-                                           'source_request': {'content': 'recollection', 'scene': 1,
-                                                               'include': ['project_interview']}}]}
-    result = VisitorGuide(inner).ask('더 자세히', session, persona='다온')
+    inner = WriterInner(scene=0, episodes=[_episode('S-A', (1, 'EV1'), (5, 'EV5')), _episode('S-B', (2, SCENE_ID))])
+    inner.retriever.engine.metadata = AUDIO
+    result = VisitorGuide(inner).ask('더 자세히', oral_session('EV1'), persona='다온')
     trace = result['retrieval_trace']
-    assert trace['elaborate_previous'] and trace.get('planner_skipped', True)
-    assert trace['elaborate_excluded']['prior_ids'] == ['EV3', 'EV4']
-    assert 3 not in inner.writer_refs and 4 not in inner.writer_refs
+    assert trace['elaborate_previous'] and trace['elaborate_excluded']['prior_ids'] == ['EV1']
+    assert inner.writer_refs == [5]
+
+
+def test_free_choice_story_with_nothing_left_in_its_scene_says_so_without_a_model_call(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=0, episodes=[_episode('S-A', (1, 'EV1')), _episode('S-B', (2, SCENE_ID))])
+    inner.retriever.engine.metadata = AUDIO
+    session = oral_session('EV1')
+    result = VisitorGuide(inner).ask('더 자세히', session, persona='다온')
+    assert inner.writer_refs == [] and inner.sent == []
+    assert '여기까지만 남아 있어요' in result['answer'] and result['items'] == []
+    assert session['turns'][-1]['citations'][0]['id'] == 'EV1'
+
+
+@pytest.mark.parametrize('ids', [['EV1', 'EV3'], ['EV3']])
+def test_a_turn_citing_a_document_is_never_an_oral_turn(monkeypatch, ids):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=0)
+    inner.retriever.engine.metadata = AUDIO
+    result = VisitorGuide(inner).ask('더 자세히', oral_session(*ids, content='traditional_narrative'), persona='다온')
+    assert 'elaborate_previous' not in result['retrieval_trace'] and inner.planned == ['더 자세히']
 
 
 def test_elaboration_after_a_document_turn_without_oral_marks_is_still_left_alone(monkeypatch):
@@ -895,7 +925,7 @@ def test_retry_unfinished_retries_once_with_a_larger_budget(monkeypatch):
     env(monkeypatch, 'retry_unfinished')
     backend, turn, out = run_cut(['length', 'stop'])
     assert backend.budgets == [600, 1000] and out[1] == 'stop'
-    assert turn['generation_retry'] == {'budget': 1000, 'finish': 'length'}
+    assert turn['generation_retry'] == {'budget': 1000, 'error': 'length'}
 
 
 def test_retry_unfinished_gives_up_after_the_second_failure(monkeypatch):
@@ -911,3 +941,45 @@ def test_no_retry_when_the_first_draft_finished_or_the_switch_is_off(monkeypatch
     env(monkeypatch, '')
     backend, turn, out = run_cut(['length'])
     assert backend.budgets == [600] and out[1] == 'length' and 'generation_retry' not in turn
+
+
+class Raises:
+    def __init__(self, script):
+        self.script, self.budgets = list(script), []
+
+    def generate_json(self, messages, schema, max_tokens):
+        self.budgets.append(max_tokens)
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return json.dumps({'action': 'answer', 'claims': [], 'missing': '', 'clarification': ''}), step
+
+
+def run_raises(script):
+    backend = Raises(script)
+    global Cut
+    saved = Cut
+    Cut = lambda finishes: backend
+    try:
+        try:
+            return (*run_cut([]), None)
+        except ValueError as error:
+            return backend, None, None, error
+    finally:
+        Cut = saved
+
+
+def test_retry_fires_when_the_generator_raises_value_error(monkeypatch):
+    env(monkeypatch, 'retry_unfinished')
+    backend, turn, out, error = run_raises([ValueError('x'), 'stop'])
+    assert error is None and backend.budgets == [600, 1000] and out[1] == 'stop'
+    assert turn['generation_retry'] == {'budget': 1000, 'error': 'ValueError'}
+
+
+def test_second_value_error_propagates_and_switch_off_calls_once(monkeypatch):
+    env(monkeypatch, 'retry_unfinished')
+    backend, _, _, error = run_raises([ValueError('x'), ValueError('y')])
+    assert isinstance(error, ValueError) and backend.budgets == [600, 1000]
+    env(monkeypatch, '')
+    backend, _, _, error = run_raises([ValueError('x'), 'stop'])
+    assert isinstance(error, ValueError) and backend.budgets == [600]

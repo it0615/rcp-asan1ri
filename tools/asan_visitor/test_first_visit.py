@@ -617,7 +617,7 @@ def test_transcription_markers_go_outside_quotes_only():
 
 
 def test_a_not_found_content_sentence_makes_the_limit_sentence_go():
-    out = fv.plain('이장 전화번호는 확인되지 않았어요. ‘이장 번호’에 관해서는 이 발췌에서 확인하기 어려워요.', 'answer', '다온')
+    out = fv.plain('이장 전화번호는 제가 가진 기록에서 확인되지 않았어요. ‘이장 번호’에 관해서는 이 발췌에서 확인하기 어려워요.', 'answer', '다온')
     assert out.count('확인') == 1 and '찾지 못했어요' not in out and out.endswith('수 있어요.')
 
 
@@ -642,11 +642,29 @@ def test_adjacent_record_frames_become_also_frames_but_resident_frames_do_not():
 
 
 def test_oral_turn_and_chain():
+    audio = lambda i: 'audio'
     t = lambda ids, content=None: {'citations': [{'id': i} for i in ids], **({'source_request': {'content': content}} if content else {})}
-    assert fv.oral_turn(t(['a'], 'recollection')) and fv.oral_turn(t(['a'], 'traditional_narrative'))
-    assert not fv.oral_turn(t(['a'], 'facts')) and not fv.oral_turn(t([], 'recollection'))
-    assert fv.oral_turn(t(['a']), lambda i: 'audio')
-    assert not fv.oral_turn(None) and not fv.oral_turn({'citations': 'x'})
-    chain = fv.oral_chain([t(['z']), t(['a', 'b'], 'recollection'), t(['c'], 'recollection')])
+    assert fv.oral_turn(t(['a'], 'recollection'), audio) and fv.oral_turn(t(['a'], 'traditional_narrative'), audio)
+    assert not fv.oral_turn(t(['a'], 'facts'), audio) and not fv.oral_turn(t([], 'recollection'), audio)
+    assert not fv.oral_turn(t(['a']), audio) and not fv.oral_turn(t(['a'], 'recollection'))
+    assert not fv.oral_turn(t(['a', 'b'], 'recollection'), lambda i: 'audio' if i == 'a' else 'catalog')
+    assert not fv.oral_turn(None, audio) and not fv.oral_turn({'citations': 'x'}, audio)
+    chain = fv.oral_chain([t(['z']), t(['a', 'b'], 'recollection'), t(['c'], 'recollection')], audio)
     assert set(chain) == {'a', 'b', 'c'}
-    assert not fv.oral_chain([t(['a'], 'recollection'), t(['z'])])
+    assert not fv.oral_chain([t(['a'], 'recollection'), t(['z'])], audio)
+
+
+def test_only_listed_markers_go_and_only_outside_every_quote_style():
+    assert fv.plain('저는 [일반] 주민이에요 [웃음].', 'answer', '다온') == '저는 [일반] 주민이에요.'
+    assert fv.plain('[청취 불명] 그래요 [중략] 끝.', 'answer', '다온') == '그래요 끝.'
+    for text in ['"가 [웃음] 나" 다.', "'가 [웃음] 나' 다.", '‘가 [웃음] 나’ 다.', '「가 [웃음]」 다.']:
+        assert fv.plain(text, 'answer', '다온') == text
+    assert fv.plain('[웃음]', 'answer', '다온') == '[웃음]'
+
+
+def test_the_not_found_limit_is_dropped_only_right_after_a_records_not_found_sentence():
+    limit = '‘약수터 위치’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    kept = fv.plain('이장 전화번호는 확인되지 않았어요. ' + limit, 'answer', '다온')
+    assert '약수터 위치에 대해서는 제가 가진 기록에서 찾지 못했어요.' in kept
+    kept = fv.plain('이장 번호는 제가 가진 기록에서 확인되지 않았어요. 여민루는 누각이에요. ' + limit, 'answer', '다온')
+    assert '약수터 위치에 대해서는' in kept

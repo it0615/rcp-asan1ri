@@ -644,6 +644,15 @@ class VisitorWriter:
                       if turn.get('elaborate_applied') and _enabled('elaborate_previous') else None)
         prior_ids = story_prior or more_prior
         if prior_ids:
+            if more_prior and turn.get('elaborate_same_scene'):
+                # A story told from the regular packet: only the rest of the same recorded scene may follow.
+                same = {e['scene_id'] for e in data['oral_episodes']
+                        if any(p.get('evidence_id') in prior_ids for p in e['parts'])}
+                kept = {p['ref'] for e in data['oral_episodes'] if e['scene_id'] in same
+                        for p in e['parts']} | {r for e in data['oral_episodes'] if e['scene_id'] in same
+                                                for r in e['anchor_refs']}
+                allowed &= kept
+                turn.setdefault('elaborate_excluded', {})['scene_ids'] = sorted(same)
             told = {n for n, origin in turn['span_origins'].items() if origin[0] in prior_ids}
             gone = set(told)
             if story_prior:
@@ -749,10 +758,17 @@ class VisitorWriter:
             base_prompt = base_prompt.removesuffix('\n'+GROUP_NOTE)+'\n'+CONTEXT_NOTE
             content = json.dumps(compact_context(payload),ensure_ascii=False,separators=(',',':'))
         enriched = [{'role':'system','content':base_prompt+prompt}, {'role':'user','content':content}]
-        text, finish = self.backend.generate_json(enriched,schema,max_tokens)
-        if finish!='stop' and _enabled('retry_unfinished') and max_tokens < RETRY_BUDGET:
-            # The draft was cut off: one more try, same messages and schema, a larger budget.
-            turn['generation_retry'] = {'budget': RETRY_BUDGET, 'finish': finish}
+        retry = _enabled('retry_unfinished') and max_tokens < RETRY_BUDGET
+        try:
+            text, finish = self.backend.generate_json(enriched,schema,max_tokens)
+            reason = None if finish=='stop' else str(finish)
+        except ValueError as error:
+            if not retry:
+                raise
+            text, finish, reason = '', None, type(error).__name__
+        if reason and retry:
+            # The draft was cut off or the generator refused it: one more try, same messages and schema, a larger budget.
+            turn['generation_retry'] = {'budget': RETRY_BUDGET, 'error': reason}
             text, finish = self.backend.generate_json(enriched,schema,RETRY_BUDGET)
         if finish!='stop':
             return text, finish
@@ -931,6 +947,7 @@ class VisitorGuide:
             if not (number and scenes.SCENES[number - 1].oral):
                 # A story told from the regular packet (not one of the fixed scenes) is still an oral answer.
                 number, chain = 0, first_visit.oral_chain(previous, self._kind_of())
+                turn['elaborate_same_scene'] = bool(chain)
             if chain:
                 turn['elaborate'] = forced
                 turn['elaborate_prior_ids'] = chain
