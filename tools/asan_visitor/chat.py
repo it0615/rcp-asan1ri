@@ -807,10 +807,12 @@ class VisitorGuide:
         The result has the shape of a normal conversation turn and is stored in the session the same way.
         """
         try:
-            kind = first_visit.quick_kind(question, mid_topic=bool(previous and previous[-1].get('citations')))
+            last = previous[-1] if previous else {}
+            kind = first_visit.quick_kind(question, mid_topic=bool(last.get('citations')),
+                                          after_question=str(last.get('answer', '')).rstrip().endswith('?'))
             if kind is None or not isinstance(graph, bool):
                 return None
-            answer = first_visit.quick_reply(kind, name)
+            answer = first_visit.quick_reply(kind, name, question)
         except Exception:
             return None
         if session is not None:
@@ -877,9 +879,14 @@ class VisitorGuide:
                 turn['story_excluded'] = {'prior_ids': sorted(prior)}
         forced = first_visit.elaboration_target(question, previous) if 'elaborate_previous' in on else None
         if forced:
-            turn['elaborate'] = forced
-            turn['elaborate_prior_ids'] = first_visit.cited_ids(previous[-1:])
-            turn['elaborate_excluded'] = {'prior_ids': sorted(turn['elaborate_prior_ids'])}
+            # Only after an oral scene (a resident's recollection); a document answer is left to the planner.
+            number, chain = first_visit.scene_chain(previous, getattr(getattr(self.retriever, 'engine', None), 'scenes', None) or [])
+            if number and scenes.SCENES[number - 1].oral:
+                turn['elaborate'] = forced
+                turn['elaborate_prior_ids'] = chain
+                turn['elaborate_excluded'] = {'prior_ids': sorted(chain), 'scene': number}
+            else:
+                forced = None
         token=CURRENT.set(turn)
         try:
             if 'graph_off' in on:
@@ -926,8 +933,12 @@ class VisitorGuide:
                     result.update(answer=spent, mode='uncertain', items=[])
                     if session and session.get('turns'):
                         session['turns'][-1]['answer'] = result['answer']
+                        if turn.get('elaborate_applied') and previous:
+                            # Keep the told scene reachable for the next "another story" and "more".
+                            session['turns'][-1]['citations'] = list(previous[-1].get('citations') or [])
             if 'plain_wording' in on:
-                shown = first_visit.plain(result['answer'], result['mode'], name)
+                shown = first_visit.plain(result['answer'], result['mode'], name,
+                                          asked=[*(t.get('question', '') for t in previous), question], turns=len(previous))
                 if shown != result['answer']:
                     result['retrieval_trace']['plain_wording'] = {'before': result['answer']}
                     result['answer'] = shown

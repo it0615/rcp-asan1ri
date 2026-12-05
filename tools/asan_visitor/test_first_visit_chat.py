@@ -18,7 +18,8 @@ class Inner:
     """The part of FollowupChat the visitor layer touches: ask, _resolve, retriever, generator."""
 
     def __init__(self, answer='a', mode='answer', items=None, hook=None):
-        self.retriever = SimpleNamespace(engine=SimpleNamespace(facilities={}))
+        self.retriever = SimpleNamespace(engine=SimpleNamespace(facilities={}, scenes=[
+            [{'id': 'EV-1'}], [{'id': SCENE_ID}, {'id': 'SEG-S2'}]]))
         self.generator = SimpleNamespace(backend=SimpleNamespace(backend='fake'))
         self.calls = []
         self.planned = []
@@ -159,7 +160,7 @@ def test_elaboration_resolves_against_previous_turn_without_planner(monkeypatch)
     assert selected and selected[0]['question'] == '옛날엔 어땠어?'
     assert inner.planned == []
     assert result['retrieval_trace']['elaborate_previous'] == {'turn': 1, 'query': '옛날엔 어땠어?', 'planner_skipped': True}
-    assert result['retrieval_trace']['elaborate_excluded'] == {'prior_ids': ['EV-1']}
+    assert result['retrieval_trace']['elaborate_excluded'] == {'prior_ids': ['EV-1'], 'scene': 1}
     assert '_resolve' not in inner.__dict__
 
 
@@ -503,19 +504,48 @@ def test_elaboration_with_nothing_new_in_the_scene_says_so_without_a_model_call(
     result = VisitorGuide(inner).ask('더 자세히 알려줘', session, persona='아루')
     assert inner.writer_refs == [] and inner.sent == []
     assert result['mode'] == 'uncertain' and result['items'] == []
-    assert '더 자세한 내용이 없어요' in result['answer'] and '대신' in result['answer']
+    assert '여기까지만 남아 있어요' in result['answer'] and '‘다른 얘기 해줘’' in result['answer']
     assert session['turns'][-1]['answer'] == result['answer']
     assert result['retrieval_trace']['elaborate_excluded']['exhausted'] is True
 
 
-def test_elaboration_document_answer_excludes_cited_and_stops_when_nothing_else(monkeypatch):
+def test_elaboration_after_a_document_answer_is_left_to_the_planner(monkeypatch):
     env(monkeypatch, 'elaborate_previous')
     inner = WriterInner(scene=0)
-    VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session('EV3'), persona='아루')
-    assert inner.writer_refs == [1, 2, 4, 5]
-    inner = WriterInner(scene=0)
-    result = VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session(SCENE_ID, 'EV1', 'EV3', 'EV4', 'EV5'), persona='아루')
-    assert inner.writer_refs == [] and '더 자세한 내용이 없어요' in result['answer']
+    result = VisitorGuide(inner).ask('좀 더 알려줘', elaboration_session('EV3'), persona='아루')
+    assert inner.planned == ['좀 더 알려줘']
+    assert inner.writer_refs == [1, 2, 3, 4, 5]
+    assert 'elaborate_previous' not in result['retrieval_trace'] and 'elaborate_excluded' not in result['retrieval_trace']
+
+
+def test_elaboration_chain_excludes_every_turn_about_the_scene(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=2, scene_extra=True)
+    session = {'persona': '아루', 'turns': [
+        {'question': '옛날엔 어땠어?', 'answer': 'a', 'citations': [{'id': SCENE_ID}]},
+        {'question': '더 자세히 알려줘', 'answer': 'b', 'citations': [{'id': 'SEG-S2'}]}]}
+    result = VisitorGuide(inner).ask('그 다음은?', session, persona='아루')
+    assert result['retrieval_trace']['elaborate_excluded']['prior_ids'] == ['SEG-S2', SCENE_ID]
+    assert inner.writer_refs == [] and inner.sent == []
+    broken = {'persona': '아루', 'turns': [
+        {'question': '옛날엔 어땠어?', 'answer': 'a', 'citations': [{'id': SCENE_ID}]},
+        {'question': '그냥 질문', 'answer': 'b', 'citations': []},
+        {'question': '다시 옛날 얘기', 'answer': 'c', 'citations': [{'id': 'SEG-S2'}]}]}
+    inner = WriterInner(scene=2, scene_extra=True)
+    VisitorGuide(inner).ask('그 다음은?', broken, persona='아루')
+    assert inner.writer_refs == [2, 3, 4]
+
+
+def test_exhausted_elaboration_keeps_the_told_scene_reachable(monkeypatch):
+    env(monkeypatch, 'elaborate_previous,story_variety')
+    inner = WriterInner(scene=2, scene_extra=True)
+    session = {'persona': '다온', 'turns': [{'question': '옛날엔 어땠어?', 'answer': 'a', 'citations': [{'id': SCENE_ID}, {'id': 'SEG-S2'}]}]}
+    result = VisitorGuide(inner).ask('더 자세히 알려줘', session, persona='다온')
+    assert '여기까지만 남아 있어요' in result['answer'] and '대신' not in result['answer']
+    assert session['turns'][-1]['citations'] == [{'id': SCENE_ID}, {'id': 'SEG-S2'}]
+    seen = {}
+    VisitorGuide(Inner(hook=lambda t: seen.update(dict(t)))).ask('다른 얘기 해줘', session, persona='다온')
+    assert seen['story_prior_ids'] == {SCENE_ID, 'SEG-S2'}
 
 
 def test_elaboration_flag_and_exclusion_absent_when_the_override_was_declined(monkeypatch):
@@ -600,3 +630,42 @@ def test_quick_turn_matches_a_real_conversation_turn_through_the_real_chain(monk
 QUICK_LACKS = {'candidate_retrieval_request_sha256', 'candidate_seed_search_seconds', 'candidate_sha256', 'channels',
                'graph_requested', 'history_questions', 'oral_episodes', 'packet_intervals', 'query', 'recent_dialogue_sha256',
                'recent_dialogue_turns', 'request_question', 'source_request'}
+
+
+# --- fix round 2: quick classes and plain wording through ask ---------------------------------
+
+def test_closing_mood_whatis_quick_replies_through_ask(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    for text, kind in [('고마워', 'closing'), ('심심해', 'mood'), ('QR 찍고 들어왔는데 이게 뭐야?', 'whatis')]:
+        result = VisitorGuide(inner).ask(text, {}, persona='다온')
+        assert result['retrieval_trace']['quick_reply'] == kind and result['mode'] == 'conversation'
+    assert inner.calls == []
+
+
+def test_thanks_mid_topic_but_bare_yes_is_left_alone(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    session = {'persona': '아루', 'turns': told('EV-1')}
+    assert VisitorGuide(inner).ask('고마워', session, persona='아루')['retrieval_trace']['quick_reply'] == 'closing'
+    assert inner.calls == []
+    VisitorGuide(inner).ask('네', {'persona': '아루', 'turns': told('EV-1')}, persona='아루')
+    assert inner.calls == ['네']
+
+
+def test_bare_yes_after_a_clarifying_question_goes_to_the_pipeline(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    session = {'persona': '아루', 'turns': [{'question': '그곳', 'answer': '어느 장소를 말씀하시는 걸까요?', 'citations': []}]}
+    VisitorGuide(inner).ask('네', session, persona='아루')
+    assert inner.calls == ['네']
+    fresh = Inner()
+    assert VisitorGuide(fresh).ask('네', {}, persona='아루')['retrieval_trace']['quick_reply'] == 'closing'
+
+
+def test_plain_wording_suggestion_uses_the_session_history(monkeypatch):
+    env(monkeypatch, 'plain_wording')
+    limit = '이번에 찾은 자료로는 물으신 내용을 확인하기 어려워요.'
+    session = {'persona': '아루', 'turns': [{'question': '가볼 만한 곳 추천해줘', 'answer': 'a', 'citations': []}]}
+    result = VisitorGuide(Inner(answer=limit, mode='uncertain')).ask('특산물은?', session, persona='아루')
+    assert '가볼 만한 곳 추천해줘' not in result['answer'] and '답해 드릴 수 있어요' in result['answer']

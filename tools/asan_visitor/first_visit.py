@@ -67,7 +67,7 @@ _GREET = (r'(?:안녕(?:하세요|하셔요|하세여|하십니까|하시죠|하
           r'반가워(?:요)?|반갑습니다|반가워용|만나서반가워(?:요)?|만나서반갑습니다|처음뵙겠습니다|좋은아침|굿모닝)')
 GREETING = re.compile(_GREET + '(?:' + _GREET + ')?')
 
-_SUBJ = r'(?:너|넌|너는|너도|니가|네가|네|당신|당신은|당신도)'
+_SUBJ = r'(?:너|넌|너는|너도|니가|네가|당신|당신은|당신도)'
 _COP = r'(?:이?야|이니|이냐|이에요|예요|입니까|인가요|이세요|맞아|맞나요|맞니|인거야|인가|이죠|지|맞죠)'
 _THING = r'(?:ai|에이아이|인공지능|사람|로봇|챗봇|봇|기계|컴퓨터|진짜사람|가짜)'
 _WHO = r'(?:누구(?:야|니|냐|예요|에요|세요|입니까|인가요|임|신가요|죠|신데요)|뭐(?:야|니|냐|예요|에요|세요|입니까|인가요|임|죠))'
@@ -78,7 +78,7 @@ IDENTITY_ANCHORED = _rx(
     r'(?:누구|뭐)(?:야|냐|니)(?:너|넌)',
     r'누구(?:세요|십니까|신가요|시죠|신데요)',
     _SUBJ + r'(?:는|도)?' + _THING + _COP + '?',
-    _SUBJ + r'(?:의)?이름(?:이)?(?:뭐(?:야|예요|에요|니|죠|냐)|뭔데|뭐죠)',
+    r'(?:' + _SUBJ + r'(?:의)?|네)이름(?:이)?(?:뭐(?:야|예요|에요|니|죠|냐)|뭔데|뭐죠)',
     r'자기소개(?:좀)?(?:해줘|해봐|해주세요|부탁해|해줄래|해주실래요|해주세요)?',
     r'너소개(?:좀)?(?:해줘|해봐|해주세요)',
 )
@@ -109,28 +109,49 @@ HELP_LOOSE = _rx(
     r'어떻게시작(?:해|하면돼|하면되나요|하는거야)',
 )
 
-_WPREFIX = (r'(?:오늘|내일|지금|현재|요즘|이번주말|주말|오늘밤|오늘저녁|오늘아침)?(?:은|는|의|도)?'
-            r'(?:거기|여기|아산1리|아산|영인면|영인산)?(?:은|는|의|도|에|에서)?')
+_NOW = r'(?:오늘|내일|모레|지금|현재|요즘|이번주말|이번주|주말|오늘밤|오늘저녁|오늘아침)'
+_PLACE = r'(?:거기|여기|아산1리|아산|영인면|영인산)'
+_WPREFIX = r'(?:' + _NOW + r')?(?:은|는|의|도)?(?:' + _PLACE + r')?(?:은|는|의|도|에|에서)?'
 _WTOPIC = r'(?:날씨|기온|미세먼지|초미세먼지|황사|일기예보|강수확률)'
 _WEND = (r'(?:어때|어때요|어떻게돼|어떻게되나요|어떤가요|어떠니|어떠냐|어떤지|어떤지알려줘|알려줘|알려줘요|알려주세요|'
          r'궁금해|궁금해요|좋아|좋아요|좋나요|맑아|맑나요|흐려|흐리나요|추워|추워요|더워|더워요|덥니|춥니|몇도야|몇도예요|'
          r'몇도인가요|몇도|얼마야|심해|심해요|나빠|나빠요|좋은가요|어떤가)')
+_RAIN = r'(?:비|눈)(?:가|이)?(?:와|와요|오나요|올까|올까요|오니|오냐|옴|오는지알려줘|내려|내려요|내리나요|올것같아|올것같아요)'
 _TIME_END = r'(?:야|예요|에요|니|인가요|지|입니까|죠|쯤)?'
 _DATE_WORD = r'(?:며칠|몇일|몇월며칠|몇월몇일|무슨요일|날짜|몇월)'
 _DATE_END = r'(?:이야|야|예요|에요|이에요|니|인가요|인지|지|입니까|죠|알려줘|좀알려줘|알려주세요)?'
+# Weather words fire mid-topic only with an explicit now anchor, or as the bare "날씨 어때?".
 REALTIME_ANCHORED = _rx(
-    _WPREFIX + _WTOPIC + r'(?:은|는|이|가|도)?' + _WEND + '?',
-    _WPREFIX + r'(?:비|눈)(?:가|이)?(?:와|와요|오나요|올까|올까요|오니|오냐|옴|오는지알려줘|내려|내려요|내리나요|올것같아|올것같아요)',
+    _NOW + r'(?:은|는|의|도)?(?:' + _PLACE + r')?(?:은|는|의|도|에|에서)?' + _WTOPIC + r'(?:은|는|이|가|도)?' + _WEND + '?',
+    _NOW + r'(?:은|는|의|도)?(?:' + _PLACE + r')?(?:에|에서)?' + _RAIN,
+    r'날씨(?:는|가)?(?:어때|어때요|어떻게돼|어떤가요|어떠니|어떠냐)?',
     r'(?:지금|현재)(?:이)?몇시' + _TIME_END,
     r'(?:지금|현재)(?:시간|시각)(?:이)?(?:몇시야|몇시|알려줘|뭐야|얼마야)?',
     r'(?:오늘|지금|오늘은|오늘이|오늘의|현재)(?:이)?' + _DATE_WORD + _DATE_END,
     r'오늘날짜(?:알려줘)?',
 )
 REALTIME_LOOSE = _rx(
+    _WPREFIX + _WTOPIC + r'(?:은|는|이|가|도)?' + _WEND + '?',
+    _WPREFIX + _RAIN,
     r'(?:이)?몇시' + _TIME_END,
     r'(?:이)?' + _DATE_WORD + _DATE_END,
     _WPREFIX + r'(?:온도|체감온도|강수량)(?:는|가|이)?' + _WEND + '?',
 )
+
+_THANKS = (r'(?:많이|정말|진짜|너무)?(?:고마워|고맙습니다|고맙네요|감사합니다|감사해요|감사드려요|감사드립니다|감사|ㄱㅅ|땡큐|땡스|'
+           r'thanks|thankyou|thx)(?:많이|정말|요)?')
+_BYE = (r'(?:안녕히(?:계세요|가세요|계십시오|가십시오)|잘있어|잘가|바이(?:바이)?|수고해|수고하세요|수고했어|다음에봐|또봐|굿바이|'
+        r'bye(?:bye)?|이만갈게|갈게)(?:요)?')
+THANKS = re.compile(_THANKS)
+BYE = re.compile(_BYE)
+ACK = re.compile(r'(?:응+|네+|넵+|넹|넴|예|웅|ㅇ+|알겠어(?:요)?|알겠습니다|알았어(?:요)?|알았습니다|오키|오케이|ㅇㅋ|ok|okay)')
+MOOD = re.compile(r'(?:심심(?:해|하다|하네|한데)?|지루(?:해|하다|하네)|외로워|외롭다|외롭네|우울해|우울하다|졸려|졸리다|'
+                  r'배고파|배고프다|배고프네|피곤해|피곤하다)')
+_ARRIVE = (r'(?:[가-힣a-z0-9]*?(?:qr|큐알|링크)[가-힣a-z0-9]*?(?:는데|더니|고|서)|'
+           r'[가-힣]*?(?:들어왔|눌렀|찍었|왔|스캔했)(?:는데|더니))')
+_TARGET = (r'(?:이게|이건|이거|여기|여긴|이사이트|이사이트는|이챗봇|이챗봇은|이앱|이서비스|이페이지|이화면|이홈페이지)(?:가|는|은)?')
+_WHATIS = (r'(?:뭐(?:야|예요|에요|지|죠|냐|니|하는(?:거|것|사이트|앱|서비스)(?:야|예요|에요|죠|인가요|냐|니)?)|뭔가요|뭡니까)')
+WHATIS = re.compile(r'(?:' + _ARRIVE + r')?' + _TARGET + _WHATIS)
 
 _STORY_F = r'(?:얘기|이야기|옛날얘기|옛날이야기|옛이야기|옛얘기|스토리|썰|일화|사연|경험담)'
 _STORY_A = r'(?:거|것|건|걸)'
@@ -197,26 +218,46 @@ def story_context(previous, kind_of=None):
     return False
 
 
-def quick_kind(question, mid_topic=False):
-    """greeting | identity | help | realtime, or None when the utterance is anything more than the move.
+def quick_kind(question, mid_topic=False, after_question=False):
+    """greeting | identity | help | realtime | closing | mood | whatis, or None when the utterance is more than the move.
 
     mid_topic is True when the previous turn cited records: forms without an explicit self or now anchor
-    ("이름이 뭐야?", "몇 시야?", "뭐 하면 돼?") are then follow-ups, not conversation moves.
+    ("이름이 뭐야?", "몇 시야?", "뭐 하면 돼?", "이게 뭐야?") are then follow-ups, not conversation moves.
+    after_question is True when the previous answer asked the visitor something: a bare "네" answers it.
     """
     try:
         k = key(question)
         if not k:
             return None
         table = [('greeting', GREETING), ('identity', IDENTITY_ANCHORED), ('help', HELP_ANCHORED),
-                 ('realtime', REALTIME_ANCHORED)]
+                 ('realtime', REALTIME_ANCHORED), ('closing', THANKS), ('closing', BYE), ('mood', MOOD)]
         if not mid_topic:
-            table += [('identity', IDENTITY_LOOSE), ('help', HELP_LOOSE), ('realtime', REALTIME_LOOSE)]
+            table += [('identity', IDENTITY_LOOSE), ('help', HELP_LOOSE), ('realtime', REALTIME_LOOSE), ('whatis', WHATIS)]
+            if not after_question:
+                table.append(('closing', ACK))
         for kind, pattern in table:
             if any(pattern.fullmatch(f) for f in _forms(k)):
                 return kind
         return None
     except Exception:
         return None
+
+
+def closing_kind(question):
+    k = key(question)
+    for name, pattern in (('thanks', THANKS), ('bye', BYE)):
+        if any(pattern.fullmatch(f) for f in _forms(k)):
+            return name
+    return 'ack'
+
+
+def mood_kind(question):
+    k = key(question)
+    for name, marks in (('bored', ('심심', '지루')), ('lonely', ('외로', '외롭', '우울')), ('tired', ('졸', '피곤')),
+                        ('hungry', ('배고',))):
+        if any(m in k for m in marks):
+            return name
+    return 'bored'
 
 
 # --- replies ---------------------------------------------------------------------------------
@@ -245,10 +286,6 @@ _REALTIME = {
     '아루': '저는 날씨나 시각처럼 지금 바뀌는 정보는 알 수 없지만, ‘가볼 만한 곳 추천해줘’처럼 마을의 장소와 기록이라면 얼마든지 도와드릴게요.',
     '다온': '저는 날씨나 시각처럼 지금 바뀌는 정보는 알 수 없지만, ‘재밌는 옛이야기 하나 들려줘’처럼 이웃들의 이야기라면 얼마든지 들려드릴게요.',
 }
-_SUGGEST = {
-    '아루': '대신 ‘가볼 만한 곳 추천해줘’나 ‘여민루가 뭐야?’ 같은 질문은 답해 드릴 수 있어요.',
-    '다온': '대신 ‘재밌는 옛이야기 하나 들려줘’나 ‘어르신들은 무슨 얘기 하셔?’ 같은 질문은 답해 드릴 수 있어요.',
-}
 _NO_NEW_STORY = {
     '아루': '가지고 있는 기록 안에서는 아직 들려드리지 않은 새 이야기를 찾지 못했어요. 앞에서 말씀드린 내용이나 다른 장소를 물어보셔도 좋아요.',
     '다온': '가지고 있는 기록 안에서는 아직 들려드리지 않은 새 이야기를 찾지 못했어요. 앞에서 들려드린 이야기나 다른 장소를 물어보셔도 좋아요.',
@@ -259,16 +296,46 @@ def _persona(name):
     return name if name in _INTRO else '아루'
 
 
-def quick_reply(kind, persona):
+_WHATIS_TEXT = {
+    '아루': '여기는 아산1리 마을 기록을 바탕으로 답하는 가상 안내자 아루예요. 마을 주민 인터뷰와 마을 책, 공공 기록에 나온 장소 이야기를 알려드려요. ',
+    '다온': '여기는 아산1리 마을 기록을 바탕으로 답하는 가상 안내자 다온이에요. 마을 주민 인터뷰와 마을 책, 공공 기록에 나온 이웃들의 이야기를 들려드려요. ',
+}
+_CLOSING = {
+    'thanks': {'아루': '도움이 됐다니 기뻐요. 마을 장소가 또 궁금해지면 언제든 다시 찾아 주세요.',
+               '다온': '도움이 됐다니 기뻐요. 이웃들의 이야기가 또 궁금해지면 언제든 다시 찾아 주세요.'},
+    'bye': {'아루': '안녕히 가세요. 아산1리가 궁금해지면 또 놀러 오세요.',
+            '다온': '안녕히 가세요. 이웃들의 이야기가 그리워지면 또 놀러 오세요.'},
+    'ack': {'아루': '네, 좋아요. 궁금한 게 더 있으면 편하게 물어봐 주세요.',
+            '다온': '네, 좋아요. 궁금한 게 더 있으면 편하게 물어봐 주세요.'},
+}
+_MOOD_OPEN = {'bored': '심심하셨군요.', 'lonely': '마음이 쓸쓸하셨나 봐요.', 'tired': '피곤하신가 봐요.', 'hungry': '배가 고프시군요.'}
+_MOOD_OFFER = {
+    '아루': '그럼 마을을 천천히 둘러보는 기분으로 ‘가볼 만한 곳 추천해줘’라고 물어보세요.',
+    '다온': '그럼 옛이야기 하나 들려드릴까요? ‘재밌는 얘기 해줘’라고 해 보세요.',
+}
+_MOOD_HUNGRY = {
+    '아루': '‘맛집 있어?’라고 물어보시면 기록에 있는 곳을 알려드려요.',
+    '다온': '‘맛집 있어?’라고 물어보시면 기록에 있는 곳을 알려드려요. 아니면 옛이야기를 하나 들려드릴까요?',
+}
+
+
+def quick_reply(kind, persona, question=None):
     name = _persona(persona)
     if kind == 'greeting':
         return _INTRO[name] + ' ' + _OFFER[name]
+    if kind == 'whatis':
+        return _WHATIS_TEXT[name] + _OFFER[name]
+    if kind == 'closing':
+        return _CLOSING[closing_kind(question or '')][name]
+    if kind == 'mood':
+        sub = mood_kind(question or '')
+        return _MOOD_OPEN[sub] + ' ' + (_MOOD_HUNGRY if sub == 'hungry' else _MOOD_OFFER)[name]
     return {'identity': _IDENTITY, 'help': _HELP, 'realtime': _REALTIME}[kind][name]
 
 
 _NO_MORE = {
-    '아루': '이 부분은 제가 가진 기록에 더 자세한 내용이 없어요. 대신 ‘가볼 만한 곳 추천해줘’나 ‘여민루가 뭐야?’ 같은 질문은 답해 드릴 수 있어요.',
-    '다온': '이 이야기는 제가 가진 기록에 더 자세한 내용이 없어요. 대신 ‘다른 얘기도 해줘’나 ‘어르신들은 무슨 얘기 하셔?’ 같은 질문은 답해 드릴 수 있어요.',
+    '아루': '이 이야기는 기록에 여기까지만 남아 있어요. 다른 이야기가 궁금하면 ‘다른 얘기 해줘’라고 해 주세요.',
+    '다온': '이 이야기는 기록에 여기까지만 남아 있어요. 다른 이야기가 궁금하면 ‘다른 얘기 해줘’라고 해 주세요.',
 }
 
 
@@ -323,6 +390,22 @@ def cited_scene(turn, scene_rows):
     except Exception:
         pass
     return 0
+
+
+def scene_chain(previous, scene_rows):
+    """(scene number, evidence ids cited by the unbroken chain of latest turns that cited that scene)."""
+    try:
+        number = cited_scene(previous[-1], scene_rows)
+        if not number:
+            return 0, set()
+        ids = set()
+        for turn in reversed(previous):
+            if cited_scene(turn, scene_rows) != number:
+                break
+            ids |= cited_ids([turn])
+        return number, ids
+    except Exception:
+        return 0, set()
 
 
 def row_id(row):
@@ -399,9 +482,47 @@ _LIMITS = re.compile(
 _K2 = '더 자세한 내용은 기록에서 확인하지 못했어요.'
 _K3 = '지금도 그런지는 가기 전에 한 번 확인해 보세요.'
 _K4 = '그건 제가 가진 기록에서 찾지 못했어요.'
+_NEGATIVE = re.compile(r'확인되지 않|확인하기 어렵|찾지 못|나와 있지 않|적혀 있지 않|없습니다|없어요')
+_FRAME_SENTENCE = re.compile(r'(?: |^)(?:해당 기록에는|인터뷰 당시 한 주민은|인터뷰 당시의 발화에는|해당 지면의 잠정 OCR 판독에는|'
+                             r'오늘 날짜의 현장 기록에는) \d+(?:라고 나와요|라고 말했어요|라는 말이 나와요)\.')
+MAX_FRAMES = 3
+
+_SUGGESTIONS = {
+    '아루': ['가볼 만한 곳 추천해줘', '여민루가 뭐야?', '아산1리가 어디야?', '마을에 사람이 얼마나 살아?', '지도 보여줘',
+            '마을 역사 좀 알려줘'],
+    '다온': ['재밌는 옛이야기 하나 들려줘', '어르신들은 무슨 얘기 하셔?', '옛날엔 어땠어?', '살기 좋대?', '축제 같은 거 있어?',
+            '아산1리가 어디야?'],
+}
 
 
-def _plain(answer, mode, persona):
+def suggestion(persona, asked=(), turns=0):
+    """Two example questions the visitor has not asked yet, rotating with the number of turns so far."""
+    options = _SUGGESTIONS[_persona(persona)]
+    done = {key(q) for q in asked if isinstance(q, str)}
+    fresh = [q for q in options if key(q) not in done]
+    if not fresh:
+        return ''
+    start = (turns // 1) % len(fresh)
+    picks = [fresh[(start + i) % len(fresh)] for i in range(min(2, len(fresh)))]
+    return '대신 ' + '나 '.join('‘' + q + '’' for q in picks) + ' 같은 질문은 답해 드릴 수 있어요.'
+
+
+def _words(topic):
+    return [w for w in re.split(r'\s+', topic) if len(w) >= 2]
+
+
+def _redundant(topic, content):
+    """A content sentence already says the same absence: negative marker plus half of the topic's words."""
+    words = _words(topic)
+    if not words:
+        return False
+    for sentence in re.split(r'(?<=[.!?])\s+', content):
+        if _NEGATIVE.search(sentence) and 2 * sum(w in sentence for w in words) >= len(words):
+            return True
+    return False
+
+
+def _plain(answer, mode, persona, asked=(), turns=0):
     text = _frames(answer)
     held = []
 
@@ -411,6 +532,11 @@ def _plain(answer, mode, persona):
 
     # Quotations are masked first: nothing inside them is edited, and a lead-in is only a lead-in outside one.
     text = _LEAD_IN.sub(r'\1', _QUOTED.sub(hide, text))
+    text = text.replace('방문객이 물은', '물으신')
+    frames = list(_FRAME_SENTENCE.finditer(text))
+    if len(frames) > MAX_FRAMES:
+        for m in reversed(frames[MAX_FRAMES:]):
+            text = text[:m.start()] + text[m.end():]
     found = []
     for m in _LIMITS.finditer(text):
         if m['k1']:
@@ -423,24 +549,34 @@ def _plain(answer, mode, persona):
             found.append((m, 4, _K4))
     if found:
         kinds = {kind for _, kind, _ in found}
-        contentless = not ''.join(_LIMITS.sub('', text).split())
+        rest = _LIMITS.sub('', text)
+        contentless = not ''.join(rest.split())
         chosen, kept_main, seen_three = [], False, False
-        for _, kind, replacement in found:
+        for m, kind, replacement in found:
             if kind == 3:
                 keep = not contentless and not seen_three
                 seen_three = seen_three or keep
             elif kind == 2 and 1 in kinds:
                 keep = False
+            elif kind == 1 and not contentless and _redundant(m['x'], rest):
+                keep = False
             else:
                 keep = not kept_main
                 kept_main = kept_main or keep
             chosen.append(replacement if keep else None)
+        # A limit about the question comes before the "check before you go" note.
+        three = [i for i, (_, kind, _) in enumerate(found) if kind == 3 and chosen[i]]
+        main = [i for i, (_, kind, _) in enumerate(found) if kind != 3 and chosen[i]]
+        if three and main and three[0] < main[0]:
+            chosen[three[0]], chosen[main[0]] = chosen[main[0]], chosen[three[0]]
         if contentless:
             pieces = [r for r in chosen if r]
             if not kept_main:
                 pieces.append(_K4)
             if mode == 'uncertain':
-                pieces.append(_SUGGEST[_persona(persona)])
+                extra = suggestion(persona, asked, turns)
+                if extra:
+                    pieces.append(extra)
             text = ' '.join(pieces)
         else:
             out, cursor = [], 0
@@ -454,14 +590,15 @@ def _plain(answer, mode, persona):
                         cursor += 1
             out.append(text[cursor:])
             text = ''.join(out).rstrip(' \t') if cursor >= len(text) else ''.join(out)
+    text = text.replace('이 발췌에서', '제가 가진 기록에서').replace('이 발췌', '이 기록')
     return re.sub('(\\d+)', lambda m: held[int(m.group(1))], text)
 
 
-def plain(answer, mode='', persona=None):
+def plain(answer, mode='', persona=None, asked=(), turns=0):
     """Visitor wording for the visible answer. Anything unexpected returns the answer untouched."""
     try:
         if not isinstance(answer, str) or not answer.strip():
             return answer
-        return _plain(answer, mode, persona)
+        return _plain(answer, mode, persona, asked, turns)
     except Exception:
         return answer

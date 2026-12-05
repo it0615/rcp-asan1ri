@@ -28,7 +28,7 @@ def test_realtime(text):
 
 
 @pytest.mark.parametrize('text', ['안녕, 여민루가 뭐야?', '안녕 여민루 어디 있어', '누구야 그 말 한 사람이?', '날씨가 좋으면 어디 가면 좋아?',
-                                  '너는 누구야 그리고 여민루는 뭐야', '여민루가 뭐야?', '', '   ', '!!!', '안녕히 가세요',
+                                  '너는 누구야 그리고 여민루는 뭐야', '여민루가 뭐야?', '', '   ', '!!!',
                                   '오늘 날씨 좋으면 어디 가볼까', '비 오는 날 가볼 만한 곳', '그 사람 AI야?', '뭐 물어보면 돼? 여민루 말고',
                                   '사람', '도와줘서 고마워', '몇 시에 열어?', '날씨 때문에 무슨 일이 있었어?',
                                   '안녕' * 100, '😀', None, 7])
@@ -167,7 +167,7 @@ def test_rule6_leaked_lead_in():
     assert fv.plain('방문객이 물은 ‘뭐야’에 대해, 답이에요.', 'answer') == '답이에요.'
     two = '첫 문장이에요. 방문객이 물은 "뭐야"에 대해, 답이에요.'
     assert fv.plain(two, 'answer') == '첫 문장이에요. 답이에요.'
-    assert fv.plain('그가 방문객이 물은 "뭐야"에 대해, 라고 했어요.', 'answer') == '그가 방문객이 물은 "뭐야"에 대해, 라고 했어요.'
+    assert fv.plain('그가 방문객이 물은 "뭐야"에 대해, 라고 했어요.', 'answer') == '그가 물으신 "뭐야"에 대해, 라고 했어요.'
 
 
 LONG = ('영인면 영인초등학교로 들어가는 길, 여느 초등학교의 교문과는 다른 누각이 눈길을 사로잡았다. '
@@ -269,7 +269,7 @@ def test_unanchored_forms_are_followups_mid_topic(text):
 
 
 @pytest.mark.parametrize('text', ['안녕', '너 누구야', '너 AI야?', '오늘 날씨 어때?', '지금 몇 시야?', '오늘 며칠이야?', '뭐 물어보면 돼?',
-                                  '도와줘', '미세먼지 어때', '누구세요'])
+                                  '도와줘', '오늘 미세먼지 어때', '누구세요', '날씨 어때?'])
 def test_anchored_forms_fire_mid_topic(text):
     assert fv.quick_kind(text, mid_topic=True) is not None
 
@@ -299,3 +299,155 @@ def test_rule8_line_breaks_survive():
     dropped = '첫 줄이에요.\n일부 설명은 원문 인용과 대조해 확인하기 어려워요. ‘뭐’에 관해서는 이 발췌에서 확인하기 어려워요.\n끝.'
     out = fv.plain(dropped, 'partial')
     assert out == '첫 줄이에요.\n뭐에 대해서는 제가 가진 기록에서 찾지 못했어요.\n끝.'
+
+
+# --- fix round 2 -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize('text', ['고마워', '고마워요', '감사합니다', '감사해요', 'ㄱㅅ', '땡큐', '잘 있어', '안녕히 계세요', '안녕히 가세요', '잘 가', '바이',
+                                  '수고해요', '고마워용 ㅎㅎ', '음 감사합니다'])
+def test_closing_thanks_and_bye_fire_anywhere(text):
+    for mid in (False, True):
+        assert fv.quick_kind(text, mid_topic=mid, after_question=True) == 'closing'
+
+
+@pytest.mark.parametrize('text', ['응', '네', '넵', '알겠어', '알겠어요', '알았어', '오키', 'ㅇㅋ', '네네'])
+def test_bare_acknowledgement_only_outside_a_topic(text):
+    assert fv.quick_kind(text) == 'closing'
+    assert fv.quick_kind(text, mid_topic=True) is None
+    assert fv.quick_kind(text, after_question=True) is None
+
+
+@pytest.mark.parametrize('text', ['고마워 근데 여민루는 뭐야?', '감사합니다 그런데 향교는?', '네 여민루 알려줘', '잘 가는 길 알려줘', '응 그래서?'])
+def test_closing_never_with_a_real_question(text):
+    assert fv.quick_kind(text) is None
+
+
+def test_closing_replies():
+    assert '다시 찾아' in fv.quick_reply('closing', '다온', '고마워')
+    assert '또 놀러' in fv.quick_reply('closing', '아루', '잘 가')
+    assert '네' in fv.quick_reply('closing', '아루', '알겠어')
+    assert '찾지 못' not in fv.quick_reply('closing', '아루', '고마워')
+
+
+@pytest.mark.parametrize('text', ['심심해', '심심해요', '지루해', '외로워', '우울해', '졸려', '배고파', '심심해ㅠㅠ', '아 심심해'])
+def test_mood(text):
+    for mid in (False, True):
+        assert fv.quick_kind(text, mid_topic=mid) == 'mood'
+
+
+@pytest.mark.parametrize('text', ['심심한데 재밌는 얘기 해줘', '배고픈데 맛집 있어?', '졸려서 못 가겠어 어디가 좋아'])
+def test_mood_not_with_content(text):
+    assert fv.quick_kind(text) is None
+
+
+def test_mood_replies_fit_the_persona():
+    assert '옛이야기 하나 들려드릴까요' in fv.quick_reply('mood', '다온', '심심해')
+    assert '‘재밌는 얘기 해줘’' in fv.quick_reply('mood', '다온', '심심해')
+    assert '가볼 만한 곳' in fv.quick_reply('mood', '아루', '심심해')
+    assert '맛집' in fv.quick_reply('mood', '아루', '배고파')
+    assert fv.quick_reply('mood', '아루', '외로워').startswith('마음이')
+
+
+@pytest.mark.parametrize('text', ['이게 뭐야?', '이건 뭐예요', '이거 뭐하는 거야', '여기 뭐야', '이 사이트 뭐야', '이 챗봇 뭐야',
+                                  'QR 찍고 들어왔는데 이게 뭐야?', '큐알 찍었는데 여기 뭐야', '링크 눌렀는데 이거 뭐하는 거야', '들어왔는데 이게 뭐예요'])
+def test_whatis(text):
+    assert fv.quick_kind(text) == 'whatis'
+    assert fv.quick_kind(text, mid_topic=True) is None
+
+
+@pytest.mark.parametrize('text', ['여기 뭐하는 데야?', '여기가 어디야?', '여기 뭐 있어?', '이게 뭐야 여민루?', '이 건물 뭐야'])
+def test_whatis_leaves_village_questions_alone(text):
+    assert fv.quick_kind(text) is None
+
+
+def test_whatis_reply_introduces_the_service():
+    text = fv.quick_reply('whatis', '다온')
+    assert '가상 안내자 다온' in text and '아산1리 마을 기록' in text and text.count('‘') >= 3
+
+
+@pytest.mark.parametrize('text', ['네 뭐야?', '네 사람이야', '네 누구야', '네 AI야'])
+def test_bare_ne_is_yes_not_a_self_anchor(text):
+    for mid in (False, True):
+        assert fv.quick_kind(text, mid_topic=mid) is None
+
+
+def test_ne_possessive_forms_still_identity():
+    assert fv.quick_kind('네가 누구야?') == 'identity' and fv.quick_kind('네 이름이 뭐야?', mid_topic=True) == 'identity'
+
+
+@pytest.mark.parametrize('text', ['거기 날씨 어때?', '눈이 와?', '비가 내려?', '기온은?', '미세먼지 어때'])
+def test_weather_without_a_now_anchor_is_a_followup_mid_topic(text):
+    assert fv.quick_kind(text, mid_topic=True) is None
+
+
+@pytest.mark.parametrize('text', ['오늘 날씨 어때?', '내일 날씨 알려줘', '모레 날씨', '주말 날씨 어때', '이번 주 날씨 어때', '요즘 날씨 어때', '지금 비 와?',
+                                  '날씨 어때?', '날씨는?', '오늘 눈 와?'])
+def test_weather_with_a_now_anchor_fires_mid_topic(text):
+    assert fv.quick_kind(text, mid_topic=True) == 'realtime'
+
+
+def test_scene_chain_walks_back_through_one_scene_only():
+    rows = [[{'id': 'A'}, {'id': 'B'}, {'id': 'C'}], [{'id': 'X'}]]
+    turns = [{'citations': [{'id': 'X'}]}, {'citations': [{'id': 'A'}]}, {'citations': [{'id': 'B'}]}, {'citations': [{'id': 'C'}]}]
+    assert fv.scene_chain(turns, rows) == (1, {'A', 'B', 'C'})
+    turns.insert(3, {'citations': []})
+    assert fv.scene_chain(turns, rows) == (1, {'C'})
+    assert fv.scene_chain([{'citations': [{'id': 'Z'}]}], rows) == (0, set())
+    assert fv.scene_chain([], rows) == (0, set())
+
+
+def test_no_more_detail_says_the_story_ends_here_and_offers_another():
+    for name in ('아루', '다온'):
+        text = fv.no_more_detail(name)
+        assert '여기까지만 남아 있어요' in text and '‘다른 얘기 해줘’' in text and '대신' not in text
+    assert fv.is_story_request('다른 얘기 해줘')
+
+
+def test_d1_visitor_asked_becomes_polite_outside_quotes():
+    out = fv.plain("방문객이 물은 '아산1리는 행정리'라는 내용은 공개 기록에 나와 있어요.", 'answer')
+    assert out == "물으신 '아산1리는 행정리'라는 내용은 공개 기록에 나와 있어요."
+    quoted = '“방문객이 물은 것”이라고 했어요.'
+    assert fv.plain(quoted, 'answer') == quoted
+
+
+def test_d2_at_most_three_quote_frames():
+    frames = ' '.join(f'인터뷰 당시 한 주민은 “말{i}”라고 말했어요.' for i in range(6))
+    out = fv.plain('앞 문장이에요. ' + frames + ' 끝 문장이에요.', 'answer')
+    assert out == '앞 문장이에요. ' + ' '.join(f'인터뷰 당시 한 주민은 “말{i}”라고 말했어요.' for i in range(3)) + ' 끝 문장이에요.'
+    three = ' '.join(f'해당 기록에는 “말{i}”라고 나와요.' for i in range(3))
+    assert fv.plain(three, 'answer') == three
+
+
+def test_d3_redundant_limit_is_dropped():
+    answer = ('아산1리 이장 개인 전화번호는 제가 가진 기록에서 확인되지 않아요. 면사무소 번호는 있어요. '
+              '‘이장 개인 전화번호’에 관해서는 이 발췌에서 확인하기 어려워요.')
+    out = fv.plain(answer, 'partial', '아루')
+    assert out == '아산1리 이장 개인 전화번호는 제가 가진 기록에서 확인되지 않아요. 면사무소 번호는 있어요.'
+    other = '영인산이 있어요. ‘특산물’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    assert fv.plain(other, 'partial').endswith('특산물에 대해서는 제가 가진 기록에서 찾지 못했어요.')
+    positive_only = '이장 전화번호 안내가 있어요. ‘이장 전화번호’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    assert '찾지 못했어요' in fv.plain(positive_only, 'partial')
+
+
+def test_d4_jargon_outside_quotes():
+    assert fv.plain('이장 번호는 이 발췌에서 확인하기 어려워요.', 'partial') == '이장 번호는 제가 가진 기록에서 확인하기 어려워요.'
+    assert fv.plain('이 발췌는 짧아요.', 'answer') == '이 기록는 짧아요.'
+    assert fv.plain('“이 발췌에서”라고 해요.', 'answer') == '“이 발췌에서”라고 해요.'
+
+
+def test_d5_suggestion_skips_asked_questions_and_rotates():
+    limit = '이번에 찾은 자료로는 물으신 내용을 확인하기 어려워요.'
+    first = fv.plain(limit, 'uncertain', '아루', asked=[], turns=0)
+    assert '가볼 만한 곳 추천해줘' in first and '여민루가 뭐야?' in first
+    later = fv.plain(limit, 'uncertain', '아루', asked=['가볼 만한 곳 추천해줘', '여민루가 뭐야'], turns=0)
+    assert '가볼 만한 곳' not in later and '여민루가 뭐야?' not in later
+    assert fv.plain(limit, 'uncertain', '아루', asked=[], turns=2) != first
+    everything = list(fv._SUGGESTIONS['아루'])
+    assert fv.plain(limit, 'uncertain', '아루', asked=everything) == '그건 제가 가진 기록에서 찾지 못했어요.'
+
+
+def test_d5_limit_before_the_visit_note():
+    answer = ('영인산에서 철쭉제가 열렸어요. 방문할 때도 같은 상황인지는 이 자료로 확인하기 어려워요. '
+              '‘주차’에 관해서는 이 발췌에서 확인하기 어려워요.')
+    out = fv.plain(answer, 'partial', '아루')
+    assert out.index('주차에 대해서는') < out.index('가기 전에 한 번')
