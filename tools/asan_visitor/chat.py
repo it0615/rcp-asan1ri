@@ -560,8 +560,15 @@ class VisitorWriter:
                 if group['metadata']['use'] in archive._LABELS:
                     quotable.update(span['ref'] for span in spans)
 
+        episodes = data['oral_episodes']
+        if scope.constrained or use or 'narrator_refs' in turn:
+            # Episode descriptions carry their own source text and reference numbers.
+            # Preserve only those whose parts were also admitted to this turn.
+            episodes = [episode for episode in episodes
+                if all(part['ref'] in allowed for part in episode['parts'])
+                and all(ref in allowed for ref in episode['anchor_refs'])]
         if switches.enabled('adjacent_utterances'):
-            groups = writer_order.adjacent(groups, data['oral_episodes'])
+            groups, turn['adjacent_moved'] = writer_order.adjacent_with_count(groups, episodes)
         payload = {**data, 'sources': groups}
         doc_intent = turn.get('document_intent')
         if doc_intent == 'name_origin':
@@ -571,12 +578,8 @@ class VisitorWriter:
                        '이름의 유래나 기록에 담긴 뜻을 물으면 해당 뜻을 표현한 짧은 원문 구절을 그대로 인용하고, '
                        '누가 누구를 위해 어떤 뜻을 담았는지와 의견이 갈리는 부분을 자료대로 구분하세요. '
                        '각 support.quote는 하나의 ref 안에서 연속된 짧은 구절을 그대로 복사하세요.')
-        if scope.constrained or use or 'narrator_refs' in turn:
-            # Episode descriptions carry their own source text and reference numbers.
-            # Preserve only those whose parts were also admitted to this turn.
-            payload['oral_episodes'] = [episode for episode in data['oral_episodes']
-                if all(part['ref'] in allowed for part in episode['parts'])
-                and all(ref in allowed for ref in episode['anchor_refs'])]
+        if episodes is not data['oral_episodes']:
+            payload['oral_episodes'] = episodes
         if scope.content == 'recollection':
             prompt += ('\n경험담을 요청한 방문객에게는 그때 실제로 했거나 겪었다고 돌아본 행동과 상황을 들려주세요. '
                        '앞으로 할 일이나 기록 작업을 의논한 말은 지난 경험을 뒷받침하지 않습니다. '
@@ -685,6 +688,8 @@ class VisitorGuide:
             if turn.get('anchor_rows'):
                 result['retrieval_trace']['anchor_rows'] = {
                     rid: [[a, b] for a, b in rows] for rid, rows in turn['anchor_rows'].items()}
+            if 'adjacent_moved' in turn:
+                result['retrieval_trace']['adjacent_moved'] = turn['adjacent_moved']
             if 'document_intent' in turn:
                 result['retrieval_trace']['document_intent'] = turn['document_intent']
             if 'quote_choice' in turn:

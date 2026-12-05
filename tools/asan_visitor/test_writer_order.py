@@ -1,6 +1,9 @@
 import json
 
-from tools.asan_visitor.writer_order import adjacent
+from types import SimpleNamespace
+
+from tools.asan_visitor.chat import CURRENT, VisitorGuide
+from tools.asan_visitor.writer_order import adjacent, adjacent_with_count
 from tools.asan_visitor import test_scene_scope as scope_tests
 
 
@@ -21,7 +24,7 @@ def test_parts_become_neighbours_in_episode_order():
 
 
 def test_single_part_or_cross_group_is_untouched():
-    groups = [{'metadata': {}, 'spans': spans(1, 2)}, {'metadata': {}, 'spans': spans(3)}]
+    groups = [{'metadata': {'a': 1}, 'spans': spans(1, 2)}, {'metadata': {'a': 2}, 'spans': spans(3)}]
     assert adjacent(groups, [{'parts': [{'ref': 2}]}, {'parts': [{'ref': 3}, {'ref': 1}]}]) == groups
 
 
@@ -52,11 +55,13 @@ def sent_refs(content):
     return found
 
 
-def run(monkeypatch, switches):
-    oral = {'role': 'resident', 'use': 'reviewed_resident', 'kind': 'audio', 'source': 's',
-            'speaker': 'x', 'title': 't'}
-    sources = [{'metadata': oral, 'spans': [{'text': f'본문{r}', 'ref': r, 'label': '구간'} for r in (1, 2, 5)]}]
-    episodes = [{'parts': [{'ref': 5}, {'ref': 1}], 'anchor_refs': []}]
+ORAL = {'role': 'resident', 'use': 'reviewed_resident', 'kind': 'audio', 'source': 's',
+        'speaker': 'x', 'title': 't'}
+
+
+def run(monkeypatch, switches, sources=None, parts=(5, 1)):
+    sources = sources or [{'metadata': ORAL, 'spans': [{'text': f'본문{r}', 'ref': r, 'label': '구간'} for r in (1, 2, 5)]}]
+    episodes = [{'parts': [{'ref': r} for r in parts], 'anchor_refs': []}]
     sent = []
     writer_refs = scope_tests.run_writer(monkeypatch, switches, sources=sources, episodes=episodes,
                                          scene=2, scene_text='', sent=sent)
@@ -68,4 +73,64 @@ def test_switch_reorders_model_input_but_not_writer_refs(monkeypatch):
     on_writer, on_sent = run(monkeypatch, 'scene_followup_only,adjacent_utterances')
     assert off_sent == [1, 2, 5]
     assert on_sent == [5, 1, 2]
+    assert on_writer == off_writer == [1, 2, 5]
+
+
+def test_cross_group_same_metadata_gathers_and_drops_empty_group():
+    groups = [{'metadata': {'a': 1}, 'spans': spans(1, 2)}, {'metadata': {'a': 2}, 'spans': spans(3)},
+              {'metadata': {'a': 1}, 'spans': spans(4, 5)}]
+    out = adjacent(groups, [{'parts': [{'ref': 5}, {'ref': 1}, {'ref': 4}]}])
+    assert [refs(g) for g in out] == [[5, 1, 4, 2], [3]]
+    assert len(out) == 2
+    assert [refs(g) for g in groups] == [[1, 2], [3], [4, 5]]
+
+
+def test_cross_group_different_metadata_untouched():
+    groups = [{'metadata': {'a': 1}, 'spans': spans(1, 2)}, {'metadata': {'a': 2}, 'spans': spans(3)}]
+    assert adjacent(groups, [{'parts': [{'ref': 3}, {'ref': 1}]}]) == groups
+
+
+def test_cross_group_source_family_must_match():
+    groups = [{'metadata': {}, 'source_family': 'a', 'spans': spans(1)},
+              {'metadata': {}, 'source_family': 'b', 'spans': spans(2)}]
+    assert adjacent(groups, [{'parts': [{'ref': 2}, {'ref': 1}]}]) == groups
+
+
+def test_count_is_number_of_spans_that_changed_position():
+    groups = [{'metadata': {}, 'spans': spans(1, 2, 3, 4)}]
+    assert adjacent_with_count(groups, [{'parts': [{'ref': 4}, {'ref': 1}]}])[1] == 4
+    assert adjacent_with_count(groups, [{'parts': [{'ref': 1}, {'ref': 2}]}])[1] == 0
+    assert adjacent_with_count(groups, [])[1] == 0
+
+
+class FakeInner:
+    def __init__(self):
+        self.retriever = SimpleNamespace(engine=SimpleNamespace(facilities={}))
+        self.generator = SimpleNamespace(backend=SimpleNamespace(backend='fake'))
+
+    def ask(self, question, session=None, *, persona=None, graph=True):
+        CURRENT.get()['scope'] = SimpleNamespace(describe=lambda: {})
+        if self.moved is not None:
+            CURRENT.get()['adjacent_moved'] = self.moved
+        return {'persona': 'p', 'mode': 'answer', 'answer': 'a', 'items': [], 'media': [],
+                'retrieval_trace': {'packet_ids': []}}
+
+
+def test_trace_carries_adjacent_moved_when_present(monkeypatch):
+    monkeypatch.setenv('ASAN_VISITOR_SWITCHES', 'adjacent_utterances')
+    inner = FakeInner()
+    inner.moved = 3
+    assert VisitorGuide(inner).ask('q')['retrieval_trace']['adjacent_moved'] == 3
+    inner.moved = None
+    assert 'adjacent_moved' not in VisitorGuide(inner).ask('q')['retrieval_trace']
+
+
+def test_compact_context_path_sees_gathered_order(monkeypatch):
+    sources = [{'metadata': ORAL, 'spans': [{'text': '본문1', 'ref': 1, 'label': '구간'}]},
+               scope_tests.group(3),
+               {'metadata': ORAL, 'spans': [{'text': '본문2', 'ref': 2, 'label': '구간'}]}]
+    off_writer, off_sent = run(monkeypatch, 'scene_followup_only', sources, (2, 1))
+    on_writer, on_sent = run(monkeypatch, 'scene_followup_only,adjacent_utterances', sources, (2, 1))
+    assert off_sent == [1, 3, 2]
+    assert on_sent == [2, 1, 3]
     assert on_writer == off_writer
