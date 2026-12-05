@@ -1,0 +1,120 @@
+import json
+
+import pytest
+
+from tools.asan_ontology import chat as base
+from tools.asan_visitor.chat import CURRENT, PRESENTATION, VisitorWriter
+from tools.asan_visitor.source_request import SourceRequest
+
+# Refs: 1 regular interview, 2 selected oral scene, 3 tied-able document, 4 unnamed document,
+# 5 regular public record.
+FAMILIES = {1: 'project_interview', 2: 'project_interview', 3: 'public_record', 4: 'public_record', 5: 'public_record'}
+SCENE_TEXT = '이 길이 시장 기능을 했었고'
+SCENE_ID = 'SEG-SCENE'
+OTHER_ID = 'SEG-OTHER'
+
+
+class Backend:
+    def generate_json(self, messages, schema, max_tokens):
+        if schema is PRESENTATION:
+            out = {'request': 'text', 'map': 'none', 'photo': 0}
+        else:
+            out = {'action': 'answer', 'claims': [], 'missing': '', 'clarification': ''}
+        return json.dumps(out, ensure_ascii=False), 'stop'
+
+
+def group(ref, oral=False):
+    metadata = ({'role': 'resident', 'use': 'reviewed_resident', 'kind': 'audio'} if oral else
+                {'role': 'document', 'use': 'source_document', 'kind': 'public_catalog'})
+    return {'metadata': {**metadata, 'source': f'source{ref}', 'speaker': 'speaker' if oral else None, 'title': '기록'},
+            'spans': [{'text': f'본문{ref}', 'ref': ref, 'label': '구간'}]}
+
+
+def run_writer(monkeypatch, switches, previous=(), scope=None, question='거기 주소가 뭐야?', scene=2,
+               scene_text=SCENE_TEXT, names=None, story=False):
+    if switches:
+        monkeypatch.setenv('ASAN_VISITOR_SWITCHES', switches)
+    else:
+        monkeypatch.delenv('ASAN_VISITOR_SWITCHES', raising=False)
+    data = {'question': question, 'recent_dialogue': [], 'oral_episodes': [],
+            'sources': [group(1, True), group(2, True), group(3), group(4), group(5)]}
+    scene_refs = [[] for _ in range(5)]
+    scene_refs[scene-1] = [2]
+    scene_ids = [set() for _ in range(5)]
+    scene_ids[scene-1] = {SCENE_ID}
+    scene_texts = ['' for _ in range(5)]
+    scene_texts[scene-1] = scene_text
+    state = {'photos': [], 'media': [], 'regular_refs': 5, 'scene_refs': scene_refs, 'scene_ids': scene_ids,
+             'scene_texts': scene_texts, 'document_refs': [3, 4],
+             'document_names': names if names is not None else {3: ['여민루'], 4: []},
+             'previous_turns': list(previous), 'photo_refs': {}, 'families': dict(FAMILIES),
+             'scope': scope or SourceRequest((), (), '주소', scene)}
+    token = CURRENT.set(state)
+    try:
+        VisitorWriter(Backend()).generate_json(
+            [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
+    finally:
+        CURRENT.reset(token)
+    return state['writer_refs']
+
+
+SCENE_CITED = [{'citations': [{'id': SCENE_ID}]}]
+OTHER_CITED = [{'citations': [{'id': OTHER_ID}]}]
+
+
+def test_off_keeps_scene_and_documents(monkeypatch):
+    assert run_writer(monkeypatch, '') == [2, 3, 4]
+
+
+def test_followup_only_first_question_keeps_regular_refs(monkeypatch):
+    assert run_writer(monkeypatch, 'scene_followup_only') == [1, 2, 3, 4, 5]
+    assert run_writer(monkeypatch, 'scene_followup_only', previous=OTHER_CITED) == [1, 2, 3, 4, 5]
+
+
+def test_followup_only_constrained_keeps_same_family_regular_refs(monkeypatch):
+    scope = SourceRequest(('project_interview',), (), '주소', 2)
+    assert run_writer(monkeypatch, '', scope=scope) == [2]
+    assert run_writer(monkeypatch, 'scene_followup_only', scope=scope) == [1, 2]
+
+
+def test_followup_only_on_real_followup_behaves_as_before(monkeypatch):
+    scope = SourceRequest(('project_interview',), (), '주소', 2)
+    assert run_writer(monkeypatch, 'scene_followup_only', previous=SCENE_CITED) == [2, 3, 4]
+    assert run_writer(monkeypatch, 'scene_followup_only', previous=SCENE_CITED, scope=scope) == [2]
+
+
+def test_tied_documents_scene_without_facility_name(monkeypatch):
+    assert run_writer(monkeypatch, 'scene_tied_documents', previous=SCENE_CITED) == [2]
+
+
+def test_tied_documents_question_names_facility(monkeypatch):
+    refs = run_writer(monkeypatch, 'scene_tied_documents', previous=SCENE_CITED, question='여민루 주소가 뭐야?')
+    assert refs == [2, 3]
+
+
+def test_tied_documents_scene_text_names_facility(monkeypatch):
+    refs = run_writer(monkeypatch, 'scene_tied_documents', previous=SCENE_CITED, scene_text='여민루 기둥을 타고')
+    assert refs == [2, 3]
+
+
+def test_tied_documents_leave_constrained_branch_alone(monkeypatch):
+    scope = SourceRequest(('project_interview',), (), '주소', 2)
+    assert run_writer(monkeypatch, 'scene_tied_documents', previous=SCENE_CITED, scope=scope) == [2]
+
+
+def test_followup_only_wins_when_both_on_and_not_followup(monkeypatch):
+    assert run_writer(monkeypatch, 'scene_followup_only,scene_tied_documents') == [1, 2, 3, 4, 5]
+    assert run_writer(monkeypatch, 'scene_followup_only,scene_tied_documents', previous=SCENE_CITED) == [2]
+
+
+@pytest.mark.parametrize('switches', ['', 'scene_followup_only', 'scene_tied_documents',
+                                      'scene_followup_only,scene_tied_documents'])
+def test_delegated_story_branch_unchanged(monkeypatch, switches):
+    scope = SourceRequest((), (), '경험', 2, 'recollection', True)
+    assert run_writer(monkeypatch, switches, scope=scope) == [2]
+
+
+@pytest.mark.parametrize('switches', ['', 'scene_followup_only', 'scene_tied_documents',
+                                      'scene_followup_only,scene_tied_documents'])
+def test_book_scene_branch_unchanged(monkeypatch, switches):
+    assert run_writer(monkeypatch, switches, scene=5) == [1, 2, 3, 4, 5]

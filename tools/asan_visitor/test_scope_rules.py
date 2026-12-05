@@ -5,7 +5,7 @@ import pytest
 
 from tools.asan_visitor import previous_quote, source_request
 from tools.asan_visitor.chat import CURRENT, VisitorGuide, VisitorReferences
-from tools.asan_visitor.scope_rules import release_narrator
+from tools.asan_visitor.scope_rules import is_followup, release_narrator, tied_documents
 from tools.asan_visitor.source_request import SourceRequest
 
 SAME = SourceRequest((), (), '야영', 0, 'recollection', False, 'same')
@@ -93,3 +93,25 @@ def test_ask_copies_narrator_released_to_trace():
     assert VisitorGuide(inner).ask('q')['retrieval_trace']['narrator_released'] == 'no_prior_speaker'
     inner.release = False
     assert 'narrator_released' not in VisitorGuide(inner).ask('q')['retrieval_trace']
+
+
+def test_followup_uses_latest_cited_turn():
+    turns = [{'citations': [{'id': 'SEG1'}]}, {'citations': []}]
+    assert is_followup(turns, {'SEG1', 'SEG2'})
+    assert not is_followup(turns, {'SEG9'})
+    assert not is_followup([], {'SEG1'})
+
+
+def test_document_tied_by_scene_text():
+    names = {5: ['영인아산1리경로당', '아산1리 경로당'], 6: ['여민루'], 7: []}
+    assert tied_documents(names, '이 길이 시장 기능을 했었고', '어떤 길 말하는거야?') == set()
+    assert tied_documents(names, '여민루 기둥을 타고 올라가', '거기 주소가 뭐야?') == {6}
+
+
+def test_document_tied_by_question_despite_spacing():
+    names = {5: ['영인아산1리경로당', '아산1리 경로당']}
+    assert tied_documents(names, '이 길이', '아산 1리 경로당 주소는?') == {5}
+
+
+def test_short_names_never_tie():
+    assert tied_documents({1: ['시장']}, '시장 거리', '시장 어디?') == set()

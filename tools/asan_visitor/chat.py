@@ -284,6 +284,10 @@ class VisitorReferences:
         turn = CURRENT.get()
         turn['document_refs'] = [positions[(r['id'],r['start'],r['end'])] for r in turn['supplements']
                                  if r['kind']=='public_catalog']
+        turn['document_names'] = {}
+        for ref, row in zip(turn['document_refs'], [r for r in turn['supplements'] if r['kind']=='public_catalog']):
+            record = self.catalog.get(row['id']) or {}
+            turn['document_names'][ref] = [name for name in [record.get('place'), *(record.get('place_aliases') or [])] if name]
         photo_refs = {}
         for photo in turn['photos']:
             ident = photo['evidence_id']
@@ -312,6 +316,8 @@ class VisitorReferences:
             quote_refs.append(positions[key])
         turn['quote_refs'] = quote_refs
         turn['scene_refs'] = refs
+        turn['scene_ids'] = [{row['id'] for row in scene} for scene in self.scenes]
+        turn['scene_texts'] = [' '.join(row['text'] for row in scene) for scene in self.scenes]
         turn['families'] = {n: self.source_family(row) for n, row in enumerate(final, 1)}
         if 'prior_narrators' in turn:
             turn['narrator_refs'] = {n for n,row in enumerate(final, 1)
@@ -479,6 +485,8 @@ class VisitorWriter:
         selection['scene'] = index if use else 0
         allowed = set(range(1, limit+1))
         if use:
+            keep_regular = (switches.enabled('scene_followup_only') and
+                            not scope_rules.is_followup(turn['previous_turns'], turn['scene_ids'][index-1]))
             if not scenes.SCENES[index-1].oral:
                 # A topical reference to a book page is a search hint. The reader
                 # may have asked about a different page of the same book collection.
@@ -490,7 +498,17 @@ class VisitorWriter:
             elif scope.constrained:
                 # Keep the selected scene and the requested alternative families for comparisons.
                 selected_families = {families[ref] for ref in use}
-                allowed = use | {ref for ref in allowed if families[ref] not in selected_families}
+                if not keep_regular:
+                    allowed = use | {ref for ref in allowed if families[ref] not in selected_families}
+                else:
+                    allowed = allowed | use
+            elif keep_regular:
+                # A first question is not a follow-up to the scene: keep regular retrieval and add the scene.
+                allowed = allowed | use
+            elif switches.enabled('scene_tied_documents'):
+                tied = scope_rules.tied_documents({ref: turn['document_names'][ref] for ref in turn['document_refs']},
+                                                  turn['scene_texts'][index-1], data['question'])
+                allowed = use | tied
             else:
                 allowed = use | set(turn['document_refs'])
         allowed = {ref for ref in allowed | selected_photos if scope.allows(families[ref])}
