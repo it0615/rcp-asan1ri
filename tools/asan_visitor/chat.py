@@ -599,16 +599,17 @@ class VisitorGuide:
         self.retriever = guide.retriever
 
     def ask(self, question, session=None, *, persona=None, graph=True):
+        on = switches.active()
         name = archive.guide_name(persona or (session or {}).get('persona'))
         previous = (session or {}).get('turns', []) if (session or {}).get('persona') == name else []
         history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
         turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend}
         token=CURRENT.set(turn)
         try:
-            if switches.enabled('graph_off'):
+            if 'graph_off' in on:
                 graph=False
             result=self.guide.ask(question,session,persona=persona,graph=graph)
-            result['retrieval_trace']['switches'] = switches.active()
+            result['retrieval_trace']['switches'] = on
             scope = turn['scope'].describe()
             result['retrieval_trace']['source_request'] = scope
             if 'document_intent' in turn:
@@ -633,7 +634,7 @@ class VisitorGuide:
             return result
         except SourcePlanningError:
             return {'persona': name, 'mode': 'unavailable', 'answer': '요청한 출처를 읽는 중 오류가 발생했습니다. 다시 시도해 주세요.',
-                    'items': [], 'media': [], 'retrieval_trace': {'generation_error': 'source_request'}}
+                    'items': [], 'media': [], 'retrieval_trace': {'generation_error': 'source_request', 'switches': on}}
         finally:
             CURRENT.reset(token)
 

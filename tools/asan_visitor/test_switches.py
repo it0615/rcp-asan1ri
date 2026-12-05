@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.asan_visitor import switches
-from tools.asan_visitor.chat import CURRENT, VisitorGuide
+from tools.asan_visitor.chat import CURRENT, SourcePlanningError, VisitorGuide
 
 
 def test_default_is_all_off(monkeypatch):
@@ -59,3 +59,16 @@ def test_without_switch_graph_passes_through(monkeypatch):
     VisitorGuide(inner).ask('q', graph=False)
     assert inner.graph_seen == [True, False]
     assert result['retrieval_trace']['switches'] == []
+
+
+def test_unavailable_result_still_has_switches(monkeypatch):
+    monkeypatch.setenv('ASAN_VISITOR_SWITCHES', 'anchor_row')
+    inner = FakeInner()
+
+    def boom(*args, **kwargs):
+        raise SourcePlanningError
+
+    inner.ask = boom
+    result = VisitorGuide(inner).ask('q')
+    assert result['mode'] == 'unavailable'
+    assert result['retrieval_trace']['switches'] == ['anchor_row']
