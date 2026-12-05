@@ -150,3 +150,114 @@ def test_display_answer_strips_term_explanation():
     display_answer(result, turn, session)
     assert result['answer'] == '도장포는 도장을 새기던 곳입니다.'
     assert session['turns'][-1]['answer'] == '도장포는 도장을 새기던 곳입니다.'
+
+
+QUOTE_KEPT = [
+    '기록에는 이렇게 적혀 있어요. “아산현 호구는 다음과 같다 (3)”',
+    '기록에는 “호수 (12)”.',
+    '기록에는 “옛 관아였다 (사진 캡션)” 라고 해요.',
+    '기록에는 “옛 관아였다 (id:41)”.',
+    "기록에는 '호수 (12)' 라고 해요.",
+    '기록에는 「호수 (12)」 라고 해요.',
+]
+TAGS_REMOVED = [
+    ('제방을 쌓았고 (id:41), 다리도 놓았어요 (id:42).', '제방을 쌓았고, 다리도 놓았어요.'),
+    ('이 내용(id:41)은 맞아요.', '이 내용은 맞아요.'),
+    ('했어요 (근거 2)라고 해요.', '했어요라고 해요.'),
+    ('했어요 (id:41) 😊', '했어요 😊'),
+    ('했어요（id：41）。', '했어요。'),
+    ('했어요 (ref 3).', '했어요.'),
+    ('했어요 (ref: 3, 4).', '했어요.'),
+    ('했어요 (id=41).', '했어요.'),
+    ('했어요 (ids: 41, 42).', '했어요.'),
+    ('했어요 (id:41-43).', '했어요.'),
+    ('했어요 (id:41~43).', '했어요.'),
+    ('했어요 (id:41; id:42).', '했어요.'),
+    ('했어요 (id:1234).', '했어요.'),
+    ('했어요 (출처 3번).', '했어요.'),
+    ('했어요 (#3).', '했어요.'),
+    ('했어요 (참고 3).', '했어요.'),
+    ('했어요 【출처 3】.', '했어요.'),
+    ('했어요 〔id:3〕.', '했어요.'),
+    ('했어요 (id: ASAN1RI-ADMIN).', '했어요.'),
+    ('했어요 (id: SRC003-SEG000623).', '했어요.'),
+    ('했어요 (id: 그 주민).', '했어요.'),
+    ('했어요 (근거: id 41).', '했어요.'),
+    ('했어요 ((id:4)).', '했어요.'),
+    ('했어요 (id:41) .', '했어요.'),
+    ('- 첫째 항목 (id:1)\n- 둘째 항목 (id:2)', '- 첫째 항목\n- 둘째 항목'),
+    ('(id:1) 첫 문장입니다.\n  (id:2) 둘째입니다.', '첫 문장입니다.\n  둘째입니다.'),
+    ('했어요 (출처: 향토지).', '했어요 (출처: 향토지).'),
+    ('했어요 (id값 설명).', '했어요 (id값 설명).'),
+]
+NOTES = [
+    ('옛 관아였습니다 (미검수 OCR 판독 · 12쪽).', '옛 관아였습니다.'),
+    ('옛 관아였습니다 (사진 캡션, 3쪽)\n다음 줄', '옛 관아였습니다\n다음 줄'),
+    ('옛 관아였습니다 (조사 양식). 다음 문장.', '옛 관아였습니다. 다음 문장.'),
+    ('옛 관아였습니다. (편집 기록) 다음 문장.', '옛 관아였습니다. 다음 문장.'),
+    ('옛 관아였습니다 (미검수 OCR 판독) 라고 해요.', '옛 관아였습니다 (미검수 OCR 판독) 라고 해요.'),
+]
+BARE = [
+    ('그렇게 전해져요 (3).', '그렇게 전해져요.'),
+    ('가구 수는 1반(12), 2반(15), 3반(9).', '가구 수는 1반(12), 2반(15), 3반(9).'),
+    ('아산리 (1), 신화리 (2), 강청리 (3)', '아산리 (1), 신화리 (2), 강청리 (3)'),
+    ('방은 세 칸(3)', '방은 세 칸(3)'),
+    ('인구는 300명(1970)이었어요 (100)', '인구는 300명(1970)이었어요 (100)'),
+    ('전화번호는 (041)', '전화번호는'),
+]
+CONTENT = ['(1970년대)', '(약 30명)', '(현 영인면사무소)', '(토정관)', '(3·1운동)', '(1973년)', '(2통)',
+           '(523-29번지)', '(주민 3명)', '(제2권 45쪽)', '(41세)']
+
+
+@pytest.mark.parametrize('text', QUOTE_KEPT)
+def test_quoted_text_is_never_altered(text):
+    assert strip_reference_parentheses(text) == text
+
+
+@pytest.mark.parametrize('before,after', TAGS_REMOVED + NOTES + BARE)
+def test_round_two_rules(before, after):
+    assert strip_reference_parentheses(before) == after
+
+
+@pytest.mark.parametrize('content', CONTENT)
+def test_content_parentheses_unchanged(content):
+    for text in (f'그곳{content}은 컸어요.', f'그곳은 컸어요 {content}.', f'그곳은 컸어요 {content}'):
+        assert strip_reference_parentheses(text) == text
+
+
+def test_tag_outside_quote_goes_while_quote_stays():
+    assert strip_reference_parentheses('“호수 (12)”라고 해요 (id:3).') == '“호수 (12)”라고 해요.'
+
+
+def test_scene_excerpt_fallback_claim_is_not_stripped():
+    excerpt = '이야기를 했어요 (id:41) 정말로요 (3)'
+
+    class B:
+        def generate_json(self, messages, schema, max_tokens):
+            return json.dumps({'action': 'answer', 'missing': '', 'clarification': '', 'claims': []}), 'stop'
+    from tools.asan_visitor import scenes
+    from tools.asan_visitor.test_scene_scope import SCENE_ID, group
+    src = group(2, True)
+    src['spans'][0]['text'] = excerpt
+    scope = SourceRequest((), (), '', 2)
+    scope = SimpleNamespaceScope(scope)
+    data = {'question': '이야기해 줘', 'recent_dialogue': [], 'oral_episodes': [], 'sources': [src]}
+    scene_refs = [[] for _ in range(5)]
+    scene_refs[1] = [src['spans'][0]['ref']]
+    state = {'photos': [], 'media': [], 'regular_refs': 5, 'scene_refs': scene_refs,
+             'scene_ids': [set() for _ in range(5)], 'scene_texts': ['' for _ in range(5)],
+             'document_refs': [], 'document_names': {}, 'previous_turns': [], 'photo_refs': {},
+             'families': {src['spans'][0]['ref']: 'project_interview'}, 'scope': scope}
+    token = CURRENT.set(state)
+    try:
+        content, _ = VisitorWriter(B()).generate_json(
+            [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
+    finally:
+        CURRENT.reset(token)
+    claims = json.loads(content)['claims']
+    assert claims and excerpt in claims[0]['text']
+
+
+def SimpleNamespaceScope(scope):
+    from dataclasses import replace
+    return replace(scope, content='recollection', open_subject=True)

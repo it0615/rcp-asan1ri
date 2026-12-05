@@ -449,30 +449,63 @@ _RESIDENT_PARTICLES = {'는': '은', '가': '이', '를': '을', '와': '과', '
 
 _NOTES = '|'.join(re.escape(archive._LABELS[k].split(' · ')[0])
                   for k in ('unreviewed_ocr', 'caption_only', 'instrument_only', 'editorial_only'))
-_LABELLED = (r'(?:id|출처|근거|자료)\s*[:：]?\s*\d{1,3}(?:\s*[,，、]\s*(?:(?:id|출처|근거|자료)\s*[:：]?\s*)?\d{1,3})*'
-             r'|(?:' + _NOTES + r')(?:\s*,\s*(?:' + _NOTES + r'))*')
-_BARE = r'\d{1,3}(?:\s*,\s*\d{1,3})*'
+_PAIRS = ('()', '（）', '[]', '［］', '【】', '〔〕')
+_ALL_OPEN = ''.join(p[0] for p in _PAIRS)
+_ALL_CLOSE = ''.join(p[1] for p in _PAIRS)
+_NO_BRACKET = '[^' + re.escape(_ALL_OPEN + _ALL_CLOSE) + ']'
+_QUOTES = re.compile('“[^”]*”|"[^"\n]*"|‘[^’]*’|\'[^\'\n]*\'|「[^」]*」|『[^』]*』')
+_MARK = '\ue002'  # stands where a reference was removed, until spacing is cleaned
+_ITEM = r'(?:ids?\s*[:：=]?\s*)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+(?:\s*[-~–]\s*\d+)?번?'
+_LABEL_TAG = (r'(?:(?:ids?|refs?)(?![A-Za-z가-힣])\s*[:：=]?\s*|\#\s*[:：=]?\s*)' + _NO_BRACKET + '+'
+              r'|(?:출처|근거|자료|참고)\s*[:：]?\s*' + _ITEM + r'(?:\s*[,，、;；/]\s*' + _ITEM + r')*')
+_NOTE_TAG = r'(?:' + _NOTES + r')(?:\s*[·,，]\s*' + _NO_BRACKET + r'*)?'
+_CL = '”’"\')' + _MARK
 
 
-def _unit(inner):
-    return (r'(?:\(\s*(?:' + inner + r')\s*\)|（\s*(?:' + inner + r')\s*）'
-            r'|\[\s*(?:' + inner + r')\s*\]|［\s*(?:' + inner + r')\s*］)')
+def _wrap(inner):
+    return '(?:' + '|'.join(re.escape(o) + r'\s*(?:' + inner + r')\s*' + re.escape(c) for o, c in _PAIRS) + ')'
 
 
-_CLOSERS = '”’"\')'
-# A reference group at the end of a sentence (before its punctuation), after it, or a number group at the very end.
-_REF_BEFORE_STOP = re.compile(
-    r'(?:\s*' + _unit(_LABELLED) + r')+(?=[' + _CLOSERS + r']*(?:[.!?…]+[' + _CLOSERS + r']*(?:\s|$)|$))', re.I)
-_REF_AFTER_STOP = re.compile(r'(?<=[.!?…”’"])\s*(?:' + _unit(_LABELLED) + r'\s*)+(?=\s|$)', re.I)
-_REF_AT_END = re.compile(
-    r'(?:\s*' + _unit(_LABELLED + '|' + _BARE) + r')+(?=[.!?…' + _CLOSERS + r'\s]*$)', re.I)
+_LEAD = r'(?:(?<=\S)[ \t]*)?'  # spaces before a removed tag, but never a line's indentation
+_TAG = re.compile(_LEAD + _wrap(_LABEL_TAG), re.I)
+_NOTE_END = re.compile(
+    _LEAD + _wrap(_NOTE_TAG) + r'(?=[' + _CL + r']*(?:[.!?…。]+[' + _CL + r']*(?=\s|$)|[ \t]*$))', re.M)
+_NOTE_AFTER_STOP = re.compile(r'(?<=[.!?…。])[ \t]*' + _wrap(_NOTE_TAG) + r'(?=\s|$)')
+_EMPTY = re.compile(_LEAD + r'[' + re.escape(_ALL_OPEN) + r']\s*' + _MARK + r'*\s*[' + re.escape(_ALL_CLOSE) + ']')
+_NUMBERS = r'\d+(?:\s*[,，]\s*\d+)*'
+_ANY_NUMBER_GROUP = re.compile(_wrap(_NUMBERS))
+_BARE_AT_END = re.compile(r'[ \t]*(?<![^\s.!?…。' + _MARK + r'])' + _wrap(r'\d{1,3}(?:\s*,\s*\d{1,3})*') +
+                          r'(?=[\s.!?…。' + _CL + r']*\Z)')
 
 
 def strip_reference_parentheses(text):
-    """Drop reference parentheses (ids, source numbers, source notes) at each sentence end; keep punctuation."""
-    text = _REF_BEFORE_STOP.sub('', text)
-    text = _REF_AFTER_STOP.sub('', text)
-    return _REF_AT_END.sub('', text)
+    """Drop reference tags (ids, source numbers, source notes, a final bare number) outside quotations.
+
+    Quoted text is never altered. Labelled tags go anywhere; source notes at a sentence or line end;
+    a bare (n) only as the last thing in the text when no other number group came before it.
+    """
+    quotes = []
+
+    def hide(match):
+        quotes.append(match.group())
+        return '\ue000%d\ue001' % (len(quotes) - 1)
+
+    text = _QUOTES.sub(hide, text)
+    text = _TAG.sub(_MARK, text)
+    text = _NOTE_END.sub(_MARK, text)
+    text = _NOTE_AFTER_STOP.sub(_MARK, text)
+    found = _BARE_AT_END.search(text)
+    if found and not _ANY_NUMBER_GROUP.search(text[:found.start()]):
+        text = text[:found.start()] + _MARK + text[found.end():]
+    while True:
+        cleaned = _EMPTY.sub(_MARK, text)
+        if cleaned == text:
+            break
+        text = cleaned
+    text = re.sub(_MARK + r'+[ \t]*(?=[,.?!。])', '', text)
+    text = re.sub(r'(?m)^([ \t]*)' + _MARK + r'+[ \t]+', r'\1', text)
+    text = text.replace(_MARK, '')
+    return re.sub('\ue000(\\d+)\ue001', lambda m: quotes[int(m.group(1))], text)
 
 
 def render_resident_codes(text, speakers):
@@ -654,6 +687,7 @@ class VisitorWriter:
         if finish!='stop':
             return text, finish
         draft = json.loads(text)
+        fallback = False
         if (use and scope.content == 'recollection' and scope.open_subject and scenes.SCENES[index-1].oral
                 and not draft.get('claims') and draft.get('action') in {'answer','uncertain'}):
             # A selected oral scene can still provide a partial answer when the narrator declines to paraphrase.
@@ -662,10 +696,12 @@ class VisitorWriter:
                       if group['metadata']['use']=='reviewed_resident' and group['metadata']['role']=='resident'
                       for span in group['spans'] if len(span['text'].strip())>=12}
             excerpts=[reviewed[ref] for ref in turn['scene_refs'][index-1] if ref in reviewed][:2]
+            fallback = bool(excerpts)
             if excerpts:
                 quoted=' '.join('“'+span['text'].strip()+'”' for span in excerpts)
                 draft.update(action='answer', missing='', clarification='', claims=[{'text':'인터뷰에서 한 주민이 이렇게 회고했어요. '+quoted,
                              'support':[{'ref':span['ref'],'quote':span['text'].strip()} for span in excerpts]}])
+        verbatim = draft['claims'][0] if fallback else None
         claims = draft.get('claims', [])
         kept = [claim for claim in claims if claim.get('support') and all(
             type(link.get('ref')) is int and link['ref'] in quotable for link in claim['support'])]
@@ -682,7 +718,9 @@ class VisitorWriter:
         draft['claims'] = kept
         speakers={g['metadata'].get('speaker') for g in data['sources'] if g['metadata'].get('role')=='resident'}
         for claim in draft.get('claims',[]):
-            claim['text'] = strip_reference_parentheses(render_resident_codes(claim['text'], speakers))
+            text = render_resident_codes(claim['text'], speakers)
+            # A claim assembled from verbatim source text is never edited.
+            claim['text'] = text if claim is verbatim else strip_reference_parentheses(text)
         for field in ('missing','clarification'):
             if not meaningful(draft.get(field)):
                 draft[field]=''
