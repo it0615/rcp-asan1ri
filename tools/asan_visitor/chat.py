@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning
+from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches
 from .book_review import BookReview
 from .writer_context import CONTEXT_NOTE, compact_context
 from tools.asan_ontology import chat as archive
@@ -605,7 +605,10 @@ class VisitorGuide:
         turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend}
         token=CURRENT.set(turn)
         try:
+            if switches.enabled('graph_off'):
+                graph=False
             result=self.guide.ask(question,session,persona=persona,graph=graph)
+            result['retrieval_trace']['switches'] = switches.active()
             scope = turn['scope'].describe()
             result['retrieval_trace']['source_request'] = scope
             if 'document_intent' in turn:
