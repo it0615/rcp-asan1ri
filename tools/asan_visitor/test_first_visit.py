@@ -492,7 +492,7 @@ def test_offered_questions():
     assert fv.offered_question('mood', '다온', '심심해') == '재밌는 얘기 해줘'
     assert fv.offered_question('mood', '아루', '심심해') == '가볼 만한 곳 추천해줘'
     assert fv.offered_question('mood', '아루', '배고파') == '맛집 있어?'
-    assert fv.offered_question('greeting', '아루') == '아산1리가 어디야?'
+    assert all(fv.offered_question(k, n) is None for k in ('greeting', 'help', 'whatis') for n in ('아루', '다온'))
     assert fv.offered_question('closing', '아루', '고마워') is None and fv.offered_question('identity', '아루') is None
     for text in ['응', '네', '넵', '좋아', '그래', '어', 'ㅇㅇ', '해줘', '들려줘', '좋아요']:
         assert fv.is_accept(text)
@@ -515,3 +515,72 @@ def test_d4_and_d1_skip_every_kind_of_quotation():
 def test_more_closing_forms(text):
     assert fv.quick_kind(text, mid_topic=True, after_question=True) == 'closing'
     assert fv.closing_kind(text) in {'thanks', 'bye'}
+
+
+# --- fix round 4 -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize('text', [
+    '‘어머니가 “가자”라고 했다’고 말했어요.',
+    '“그가 ‘간다’고 했다”고 해요.',
+    '"그는 “간다”고 했다"고 해요.',
+    '‘가 “나 ‘다’ 라” 마’ 라고요.',
+    '앞 “일 ‘이 “삼” 사’ 오” 뒤 ‘육 “칠”’ 끝.',
+    '짝이 없는 “따옴표 ‘와 이 발췌',
+    '짝이 없는 ‘따옴표 “와 이 발췌에서 확인',
+    '“여는 따옴표만 있고',
+])
+def test_nested_and_unbalanced_quotes_come_back_intact(text):
+    out = fv.plain(text, 'answer')
+    assert not any('\ue000' <= c <= '\uf8ff' for c in out)
+    for part in ('“가자”', '‘간다’', '“삼”', '“칠”', '‘다’'):
+        if part in text:
+            assert part in out
+    if '발췌' not in text:
+        assert out == text
+
+
+def test_nested_quote_example_from_review():
+    text = '‘어머니가 “가자”라고 했다’고 말했어요.'
+    assert fv.plain(text, 'answer') == text
+    assert fv.plain('이 발췌에서는 ' + text, 'answer') == '제가 가진 기록에서는 ' + text
+
+
+def test_private_use_characters_in_the_answer_return_the_original():
+    text = '이상한 \ue000 글자가 있는 이 발췌는 짧아요. 일부 설명은 원문 인용과 대조해 확인하기 어려워요.'
+    assert fv.plain(text, 'partial') == text
+    assert fv.plain('\ue0010\ue000 “따옴표”', 'answer') == '\ue0010\ue000 “따옴표”'
+
+
+@pytest.mark.parametrize('before,after', [
+    ('이 발췌와 같아요.', '이 기록과 같아요.'), ('이 발췌로 봐요.', '이 기록으로 봐요.'), ('이 발췌로는 몰라요.', '이 기록으로는 몰라요.'),
+    ('이 발췌로서 말해요.', '이 기록으로서 말해요.'), ('이 발췌가 짧아요.', '이 기록이 짧아요.'), ('이 발췌는 짧아요.', '이 기록은 짧아요.'),
+    ('이 발췌를 봐요.', '이 기록을 봐요.'), ('이 발췌랑 비교해요.', '이 기록이랑 비교해요.'), ('이 발췌라고 해요.', '이 기록이라고 해요.'),
+    ('이 발췌나 저 기록', '이 기록이나 저 기록'), ('이 발췌든 말든', '이 기록이든 말든'), ('이 발췌야.', '이 기록이야.'),
+    ('이 발췌에 있어요.', '이 기록에 있어요.'), ('이 발췌에는 없어요.', '이 기록에는 없어요.'), ('이 발췌도 있어요.', '이 기록도 있어요.'),
+    ('이 발췌만 봐요.', '이 기록만 봐요.'), ('이 발췌의 끝', '이 기록의 끝'), ('이 발췌까지 봐요.', '이 기록까지 봐요.'),
+    ('이 발췌부터 봐요.', '이 기록부터 봐요.'), ('이 발췌처럼 봐요.', '이 기록처럼 봐요.'), ('이 발췌보다 길어요.', '이 기록보다 길어요.'),
+    ('이 발췌 자체가', '이 기록 자체가'), ('이 발췌.', '이 기록.'), ('이 발췌', '이 기록'),
+])
+def test_particles_after_the_new_noun(before, after):
+    assert fv.plain(before, 'answer') == after
+
+
+def test_a_following_ordinary_word_is_not_taken_for_a_particle():
+    out = fv.plain('이 발췌가운데 하나예요.', 'answer')
+    assert out in {'이 기록 가운데 하나예요.', '이 기록가운데 하나예요.'} and '이운데' not in out
+    assert '이운데' not in fv.plain('이 발췌가운데', 'answer')
+
+
+def test_offers_exist_only_for_shall_i_replies_and_match_the_reply_text():
+    for kind in ('greeting', 'help', 'whatis', 'identity', 'closing'):
+        assert fv.offered_question(kind, '다온', '고마워') is None
+    for persona in ('아루', '다온'):
+        for kind, question in (('mood', '심심해'), ('realtime', '오늘 날씨'), ('mood', '배고파')):
+            offered = fv.offered_question(kind, persona, question)
+            assert '‘' + offered + '’' in fv.quick_reply(kind, persona, question)
+
+
+@pytest.mark.parametrize('text', ['네?', '어?', '그래?', '응??', '좋아?', '네 ?'])
+def test_a_question_mark_is_never_an_acknowledgement_or_acceptance(text):
+    assert not fv.is_accept(text)
+    assert fv.quick_kind(text) is None and fv.quick_kind(text, first_turn=True) is None

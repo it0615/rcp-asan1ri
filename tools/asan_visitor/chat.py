@@ -809,7 +809,7 @@ class VisitorGuide:
         try:
             last = previous[-1] if previous else {}
             kind = first_visit.quick_kind(question, mid_topic=bool(last.get('citations')),
-                                          after_question='?' in str(last.get('answer', '')) or bool(self._offer(session, previous)),
+                                          after_question=bool(self._offer(session, previous)) or ('?' in str(last.get('answer', '')) and not self._was_quick(session, previous)),
                                           first_turn=not previous)
             if kind is None or not isinstance(graph, bool):
                 return None
@@ -821,6 +821,7 @@ class VisitorGuide:
                                                 {'question': question.strip(), 'answer': answer, 'citations': []}])
             # The offer lives beside the turns, not in them: the turn records feed the resolver prompt.
             offered = first_visit.offered_question(kind, name, question)
+            session['quick'] = {'answer': answer, 'n': len(session['turns'])}
             if offered:
                 session['offer'] = {'question': offered, 'answer': answer, 'n': len(session['turns'])}
             else:
@@ -830,6 +831,13 @@ class VisitorGuide:
                                     'rejected_out_of_packet_claims': 0, 'presentation': {'request': 'text', 'map': 'none', 'photo': 0},
                                     'followup_run': {'generator_calls': [], 'raw_trace_saved': False},
                                     'elapsed_seconds': 0.0}}
+
+    @staticmethod
+    def _was_quick(session, previous):
+        """Was the last turn a quick reply (its example questions are not questions to the visitor)?"""
+        quick = (session or {}).get('quick')
+        return bool(isinstance(quick, dict) and previous and len(previous) == quick.get('n')
+                    and previous[-1].get('answer') == quick.get('answer'))
 
     @staticmethod
     def _offer(session, previous):
@@ -888,7 +896,6 @@ class VisitorGuide:
             if offered and first_visit.is_accept(question):
                 accepted = {'literal': question, 'question': offered}
                 question = offered
-                history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
         if accepted is None and 'quick_replies' in on:
             quick = self._quick_reply(question, session, name, previous, graph, on)
             if quick is not None:

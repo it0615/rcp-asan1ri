@@ -65,7 +65,7 @@ def test_quick_reply_makes_no_inner_call_and_has_conversation_shape(monkeypatch)
     assert trace['quick_reply'] == 'greeting' and trace['switches'] == ['quick_replies']
     assert trace['followup_run']['generator_calls'] == []
     assert session['turns'] == [{'question': '안녕', 'answer': result['answer'], 'citations': []}]
-    assert session['persona'] == '다온' and set(session) == {'persona', 'turns', 'offer'}
+    assert session['persona'] == '다온' and set(session) == {'persona', 'turns', 'quick'}
     json.dumps(result)
 
 
@@ -620,8 +620,8 @@ def test_quick_turn_matches_a_real_conversation_turn_through_the_real_chain(monk
     quick = guide.ask('안녕', quick_session, persona='아루')
     assert normal['mode'] == quick['mode'] == 'conversation'
     assert set(normal) == set(quick)
-    # a quick reply that offers something also keeps the offer beside the turns
-    assert set(quick_session) - set(normal_session) == {'offer'} and set(normal_session) <= set(quick_session)
+    # a quick reply keeps a marker (and, when it offers something, the offer) beside the turns
+    assert set(quick_session) - set(normal_session) == {'quick'} and set(normal_session) <= set(quick_session)
     assert set(normal_session['turns'][0]) == {'question', 'answer', 'citations', 'source_request'}
     assert set(quick_session['turns'][0]) == {'question', 'answer', 'citations'}
     missing = set(normal['retrieval_trace']) - set(quick['retrieval_trace'])
@@ -744,3 +744,45 @@ def test_whatis_only_opens_a_session(monkeypatch):
     photo = {'persona': '아루', 'turns': [{'question': '사진 있어?', 'answer': '현장 사진입니다.', 'citations': []}]}
     assert guide.ask('이 사이트 뭐야', photo, persona='아루')['retrieval_trace']['quick_reply'] == 'whatis'
     assert guide.ask('이게 뭐야?', {}, persona='아루')['retrieval_trace']['quick_reply'] == 'whatis'
+
+
+# --- fix round 4 -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize('first', ['안녕', '뭐 물어보면 돼?', 'QR 찍고 들어왔는데 이게 뭐야?'])
+@pytest.mark.parametrize('ack', ['알겠어', '응', '네', 'ok'])
+def test_after_an_examples_reply_a_bare_acknowledgement_closes(monkeypatch, first, ack):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    guide.ask(first, session, persona='다온')
+    assert 'offer' not in session
+    result = guide.ask(ack, session, persona='다온')
+    assert inner.calls == [] and result['retrieval_trace']['quick_reply'] == 'closing'
+    assert 'accepted_offer' not in result['retrieval_trace']
+
+
+@pytest.mark.parametrize('text', ['네?', '어?', '그래?'])
+def test_acknowledgement_with_a_question_mark_goes_to_the_pipeline(monkeypatch, text):
+    env(monkeypatch, 'quick_replies')
+    for first in ('안녕', '심심해'):
+        inner = Inner()
+        guide = VisitorGuide(inner)
+        session = {}
+        guide.ask(first, session, persona='다온')
+        guide.ask(text, session, persona='다온')
+        assert inner.calls == [text]
+    inner = Inner()
+    VisitorGuide(inner).ask(text, {}, persona='다온')
+    assert inner.calls == [text]
+
+
+@pytest.mark.parametrize('persona', ['아루', '다온'])
+def test_accepted_realtime_offer_runs_the_example_shown_in_the_reply(monkeypatch, persona):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    shown = guide.ask('오늘 날씨 어때?', session, persona=persona)['answer']
+    guide.ask('응', session, persona=persona)
+    assert '‘' + inner.calls[0] + '’' in shown

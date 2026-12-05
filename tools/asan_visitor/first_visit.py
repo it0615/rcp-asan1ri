@@ -240,7 +240,7 @@ def quick_kind(question, mid_topic=False, after_question=False, first_turn=None)
                       ('whatis', WHATIS_SERVICE)]
             if first_turn is None or first_turn:
                 table.append(('whatis', WHATIS))
-            if not after_question:
+            if not after_question and not _asks_back(question):
                 table.append(('closing', ACK))
         for kind, pattern in table:
             if any(pattern.fullmatch(f) for f in _forms(k)):
@@ -286,9 +286,12 @@ _HELP = {
     '다온': ('이런 걸 물어보시면 돼요. ‘재밌는 옛이야기 하나 들려줘’, ‘어르신들은 무슨 얘기 하셔?’, ‘아산1리가 어디야?’, '
              '‘여민루가 뭐야?’ 같은 질문이요. ‘지도 보여줘’나 ‘사진 있어?’라고 하면 약도와 현장 사진도 보여 드려요.'),
 }
+# The example each offering reply shows is the question an accepted offer runs: one source for both.
+_OFFERED = {'아루': '가볼 만한 곳 추천해줘', '다온': '재밌는 얘기 해줘'}
+_OFFERED_HUNGRY = '맛집 있어?'
 _REALTIME = {
-    '아루': '저는 날씨나 시각처럼 지금 바뀌는 정보는 알 수 없지만, ‘가볼 만한 곳 추천해줘’처럼 마을의 장소와 기록이라면 얼마든지 도와드릴게요.',
-    '다온': '저는 날씨나 시각처럼 지금 바뀌는 정보는 알 수 없지만, ‘재밌는 옛이야기 하나 들려줘’처럼 이웃들의 이야기라면 얼마든지 들려드릴게요.',
+    '아루': '저는 날씨나 시각처럼 지금 바뀌는 정보는 알 수 없지만, ‘' + _OFFERED['아루'] + '’처럼 마을의 장소와 기록이라면 얼마든지 도와드릴게요.',
+    '다온': '저는 날씨나 시각처럼 지금 바뀌는 정보는 알 수 없지만, ‘' + _OFFERED['다온'] + '’처럼 이웃들의 이야기라면 얼마든지 들려드릴게요.',
 }
 _NO_NEW_STORY = {
     '아루': '가지고 있는 기록 안에서는 아직 들려드리지 않은 새 이야기를 찾지 못했어요. 앞에서 말씀드린 내용이나 다른 장소를 물어보셔도 좋아요.',
@@ -314,35 +317,37 @@ _CLOSING = {
 }
 _MOOD_OPEN = {'bored': '심심하셨군요.', 'lonely': '마음이 쓸쓸하셨나 봐요.', 'tired': '피곤하신가 봐요.', 'hungry': '배가 고프시군요.'}
 _MOOD_OFFER = {
-    '아루': '그럼 마을을 천천히 둘러보는 기분으로 ‘가볼 만한 곳 추천해줘’라고 물어보세요.',
-    '다온': '그럼 옛이야기 하나 들려드릴까요? ‘재밌는 얘기 해줘’라고 해 보세요.',
+    '아루': '그럼 마을을 천천히 둘러보는 기분으로 ‘' + _OFFERED['아루'] + '’라고 물어보세요.',
+    '다온': '그럼 옛이야기 하나 들려드릴까요? ‘' + _OFFERED['다온'] + '’라고 해 보세요.',
 }
 _MOOD_HUNGRY = {
-    '아루': '‘맛집 있어?’라고 물어보시면 기록에 있는 곳을 알려드려요.',
-    '다온': '‘맛집 있어?’라고 물어보시면 기록에 있는 곳을 알려드려요. 아니면 옛이야기를 하나 들려드릴까요?',
+    '아루': '‘' + _OFFERED_HUNGRY + '’라고 물어보시면 기록에 있는 곳을 알려드려요.',
+    '다온': '‘' + _OFFERED_HUNGRY + '’라고 물어보시면 기록에 있는 곳을 알려드려요. 아니면 옛이야기를 하나 들려드릴까요?',
 }
 
 
-_OFFERED = {'아루': '가볼 만한 곳 추천해줘', '다온': '재밌는 얘기 해줘'}
-_FIRST_EXAMPLE = {'아루': '아산1리가 어디야?', '다온': '재밌는 옛이야기 하나 들려줘'}
 ACCEPT = re.compile(r'(?:응+|네+|넵+|넹|예|어|웅|ㅇ+|좋아|좋아요|그래|그래요|그래그래|해줘|해줘요|들려줘|들려줘요|부탁해|부탁해요|오케이|ㅇㅋ|ok|okay)')
 
 
 def offered_question(kind, persona, question=None):
-    """The example question a quick reply of this kind offers (None when it offers nothing specific)."""
+    """The question a quick reply offers to run ("shall I...?": mood and realtime only; lists of examples offer none)."""
     name = _persona(persona)
     if kind == 'mood':
-        return '맛집 있어?' if mood_kind(question or '') == 'hungry' else _OFFERED[name]
+        return _OFFERED_HUNGRY if mood_kind(question or '') == 'hungry' else _OFFERED[name]
     if kind == 'realtime':
         return _OFFERED[name]
-    if kind in ('greeting', 'help', 'whatis'):
-        return _FIRST_EXAMPLE[name]
     return None
+
+
+def _asks_back(question):
+    return isinstance(question, str) and question.rstrip().endswith(('?', '？'))
 
 
 def is_accept(question):
     """A bare yes to the bot's own offer."""
     try:
+        if _asks_back(question):  # "네?" questions the bot, it does not accept
+            return False
         k = key(question) or ''.join(normalise(question).split()).lower()  # a bare 어 is stripped as a filler
         return bool(k) and any(ACCEPT.fullmatch(f) for f in _forms(k))
     except Exception:
@@ -513,8 +518,23 @@ _K2 = '더 자세한 내용은 기록에서 확인하지 못했어요.'
 _K3 = '지금도 그런지는 가기 전에 한 번 확인해 보세요.'
 _K4 = '그건 제가 가진 기록에서 찾지 못했어요.'
 _QUOTED_OTHER = re.compile(r'‘[^’]*’|"[^"]*"')
-_EXCERPT = re.compile(r'이 발췌(?P<j>에는|에|로는|으로는|는|가|를|도|은|이|을|와|과|의)?')
-_PARTICLE = {'는': '은', '가': '이', '를': '을', '로는': '으로는'}
+_END = r"(?=\s|[.,!?…)\]”’\"']|$)"
+_EXCERPT = re.compile(r'이 발췌(?:(?P<j>[가-힣]{1,3})' + _END + ')?')
+# Consonant-final noun: the allomorph that follows 기록.
+_PARTICLE = {'와': '과', '로': '으로', '로는': '으로는', '로서': '으로서', '로써': '으로써', '로도': '으로도', '로만': '으로만',
+             '가': '이', '는': '은', '를': '을', '랑': '이랑', '라고': '이라고', '나': '이나', '든': '이든', '야': '이야',
+             '라는': '이라는', '라서': '이라서'}
+_KEEP = {'에', '에는', '에서', '에서는', '에서도', '에도', '도', '만', '의', '까지', '부터', '처럼', '보다', '과', '은', '이', '을',
+         '이랑', '으로', '으로는', '으로서', '으로써', '으로도', '으로만', '이라고', '이나', '이든', '이야', '이라는', '이라서', '께', '마저', '조차'}
+
+
+def _excerpt(match):
+    particle = match['j'] or ''
+    if particle in _PARTICLE:
+        particle = _PARTICLE[particle]
+    return '이 기록' + particle
+
+
 _NEGATIVE = re.compile(r'확인되지 않|확인하기 어렵|찾지 못|나와 있지 않|적혀 있지 않|기록에 없|자료에 없')
 _FRAME_SENTENCE = re.compile(r'(?: |^)(?:해당 기록에는|인터뷰 당시 한 주민은|인터뷰 당시의 발화에는|해당 지면의 잠정 OCR 판독에는|'
                              r'오늘 날짜의 현장 기록에는) \d+(?:라고 나와요|라고 말했어요|라는 말이 나와요)\.')
@@ -556,6 +576,19 @@ def _redundant(topic, content):
         if _NEGATIVE.search(sentence) and all(rx.search(sentence) for rx in whole):
             return True
     return False
+
+
+_TOKEN = re.compile('\ue000(\\d+)\ue001')
+_PRIVATE = re.compile('[\ue000-\uf8ff]')
+
+
+def _restore(text, held):
+    """Put masked quotations back, innermost placeholders included, whatever the nesting."""
+    for _ in range(len(held) + 1):
+        if not _TOKEN.search(text):
+            break
+        text = _TOKEN.sub(lambda m: held[int(m.group(1))] if int(m.group(1)) < len(held) else m.group(0), text)
+    return text
 
 
 def _plain(answer, mode, persona, asked=(), turns=0):
@@ -627,8 +660,8 @@ def _plain(answer, mode, persona, asked=(), turns=0):
             text = ''.join(out).rstrip(' \t') if cursor >= len(text) else ''.join(out)
     text = _QUOTED_OTHER.sub(hide, text)
     text = text.replace('방문객이 물은', '물으신').replace('이 발췌에서', '제가 가진 기록에서')
-    text = _EXCERPT.sub(lambda m: '이 기록' + _PARTICLE.get(m['j'] or '', m['j'] or ''), text)
-    return re.sub('(\\d+)', lambda m: held[int(m.group(1))], text)
+    text = _EXCERPT.sub(_excerpt, text)
+    return _restore(text, held)
 
 
 def plain(answer, mode='', persona=None, asked=(), turns=0):
@@ -636,6 +669,9 @@ def plain(answer, mode='', persona=None, asked=(), turns=0):
     try:
         if not isinstance(answer, str) or not answer.strip():
             return answer
-        return _plain(answer, mode, persona, asked, turns)
+        if _PRIVATE.search(answer):
+            return answer  # the masking characters are not safe to use on this text
+        result = _plain(answer, mode, persona, asked, turns)
+        return answer if _PRIVATE.search(result) else result
     except Exception:
         return answer
