@@ -479,6 +479,16 @@ _BARE_AT_END = re.compile(r'[ \t]*(?<![^\s.!?…。' + _MARK + r'])' + _wrap(r'\
 
 
 def strip_reference_parentheses(text):
+    """Total wrapper: text holding the private sentinel characters, or any failure, comes back unchanged."""
+    if not isinstance(text, str) or any(mark in text for mark in ('\ue000', '\ue001', _MARK)):
+        return text
+    try:
+        return _strip_tags(text)
+    except Exception:
+        return text
+
+
+def _strip_tags(text):
     """Drop reference tags (ids, source numbers, source notes, a final bare number) outside quotations.
 
     Quoted text is never altered. Labelled tags go anywhere; source notes at a sentence or line end;

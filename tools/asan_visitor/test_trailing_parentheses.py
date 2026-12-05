@@ -261,3 +261,17 @@ def test_scene_excerpt_fallback_claim_is_not_stripped():
 def SimpleNamespaceScope(scope):
     from dataclasses import replace
     return replace(scope, content='recollection', open_subject=True)
+
+
+@pytest.mark.parametrize('text', ['앞 \ue000 뒤 (id:1)', '\ue0007\ue001 (id:1)', '표시 \ue002 (id:1).', '“a”\ue001'])
+def test_text_with_sentinel_characters_is_returned_unchanged(text):
+    assert strip_reference_parentheses(text) == text
+
+
+def test_internal_failure_returns_original_text(monkeypatch):
+    from tools.asan_visitor import chat
+
+    def boom(text):
+        raise RuntimeError('x')
+    monkeypatch.setattr(chat, '_strip_tags', boom)
+    assert strip_reference_parentheses('했어요 (id:1).') == '했어요 (id:1).'
