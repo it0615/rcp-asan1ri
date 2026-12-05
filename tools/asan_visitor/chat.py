@@ -16,6 +16,7 @@ from tools.asan_ontology.archive_path import archive_path
 from tools.asan_ontology_followup.chat import GROUP_NOTE, STAGE, open_followup
 
 CURRENT = ContextVar('visitor_turn')
+RETRY_BUDGET = 1000
 
 
 def _enabled(name):
@@ -208,6 +209,8 @@ class VisitorReferences:
             pinned = first_visit.cited_scene(turn['previous_turns'][-1], self.scenes)
             if pinned and scope.allows('project_interview' if scenes.SCENES[pinned-1].oral else 'village_book'):
                 scene = pinned
+            elif not pinned:
+                scene = 0  # the planner's scene was not what the previous answer told
         turn['scope'] = scope = replace(scope, scene=scene)
         prior_ids = turn.get('story_prior_ids') if _enabled('story_variety') else None
         if prior_ids:
@@ -747,6 +750,10 @@ class VisitorWriter:
             content = json.dumps(compact_context(payload),ensure_ascii=False,separators=(',',':'))
         enriched = [{'role':'system','content':base_prompt+prompt}, {'role':'user','content':content}]
         text, finish = self.backend.generate_json(enriched,schema,max_tokens)
+        if finish!='stop' and _enabled('retry_unfinished') and max_tokens < RETRY_BUDGET:
+            # The draft was cut off: one more try, same messages and schema, a larger budget.
+            turn['generation_retry'] = {'budget': RETRY_BUDGET, 'finish': finish}
+            text, finish = self.backend.generate_json(enriched,schema,RETRY_BUDGET)
         if finish!='stop':
             return text, finish
         draft = json.loads(text)
@@ -801,7 +808,7 @@ class VisitorGuide:
         self.guide = guide
         self.retriever = guide.retriever
 
-    def _quick_reply(self, question, session, name, previous, graph, on):
+    def _quick_reply(self, question, session, name, previous, graph, on, offered_now=None, was_quick=False):
         """A greeting, a who-are-you, a what-can-I-ask or a live-information question, answered without a model call.
 
         The result has the shape of a normal conversation turn and is stored in the session the same way.
@@ -809,8 +816,8 @@ class VisitorGuide:
         try:
             last = previous[-1] if previous else {}
             kind = first_visit.quick_kind(question, mid_topic=bool(last.get('citations')),
-                                          after_question=bool(self._offer(session, previous)) or ('?' in str(last.get('answer', '')) and not self._was_quick(session, previous)),
-                                          first_turn=not previous)
+                                          after_question=bool(offered_now) or ('?' in str(last.get('answer', '')) and not was_quick),
+                                          first_turn=not previous, offer_pending=bool(offered_now))
             if kind is None or not isinstance(graph, bool):
                 return None
             answer = first_visit.quick_reply(kind, name, question)
@@ -848,8 +855,7 @@ class VisitorGuide:
             return offer.get('question')
         return None
 
-    def _story_context(self, previous):
-        """Did the last cited answer tell a story (a story request, a story word in the question, or oral evidence)?"""
+    def _kind_of(self):
         engine = getattr(self.retriever, 'engine', None)
         metadata = getattr(engine, 'metadata', None) or getattr(getattr(engine, 'engine', None), 'metadata', None)
 
@@ -858,6 +864,11 @@ class VisitorGuide:
                 return metadata.get(ident, (None,))[0]
             except Exception:
                 return None
+        return kind_of
+
+    def _story_context(self, previous):
+        """Did the last cited answer tell a story (a story request, a story word in the question, or oral evidence)?"""
+        kind_of = self._kind_of()
         return first_visit.story_context(previous, kind_of)
 
     @contextmanager
@@ -891,13 +902,19 @@ class VisitorGuide:
         previous = (session or {}).get('turns', []) if (session or {}).get('persona') == name else []
         history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
         accepted = None
+        offered = was_quick = None
         if 'quick_replies' in on:
             offered = self._offer(session, previous)
+            was_quick = self._was_quick(session, previous)
+            if isinstance(session, dict):
+                # An offer lives for one turn only, whatever happens to that turn (an error included).
+                session.pop('offer', None)
+                session.pop('quick', None)
             if offered and first_visit.is_accept(question):
                 accepted = {'literal': question, 'question': offered}
                 question = offered
         if accepted is None and 'quick_replies' in on:
-            quick = self._quick_reply(question, session, name, previous, graph, on)
+            quick = self._quick_reply(question, session, name, previous, graph, on, offered, was_quick)
             if quick is not None:
                 return quick
         turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend,
@@ -911,7 +928,10 @@ class VisitorGuide:
         if forced:
             # Only after an oral scene (a resident's recollection); a document answer is left to the planner.
             number, chain = first_visit.scene_chain(previous, getattr(getattr(self.retriever, 'engine', None), 'scenes', None) or [])
-            if number and scenes.SCENES[number - 1].oral:
+            if not (number and scenes.SCENES[number - 1].oral):
+                # A story told from the regular packet (not one of the fixed scenes) is still an oral answer.
+                number, chain = 0, first_visit.oral_chain(previous, self._kind_of())
+            if chain:
                 turn['elaborate'] = forced
                 turn['elaborate_prior_ids'] = chain
                 turn['elaborate_excluded'] = {'prior_ids': sorted(chain), 'scene': number}
@@ -948,6 +968,8 @@ class VisitorGuide:
             result['retrieval_trace']['rejected_out_of_packet_claims'] = turn.get('rejected_claims', 0)
             if session and session.get('turns') and result['mode'] != 'unavailable':
                 session['turns'][-1]['source_request'] = scope
+            if 'generation_retry' in turn:
+                result['retrieval_trace']['generation_retry'] = turn['generation_retry']
             if turn.get('elaborate_applied'):
                 result['retrieval_trace']['elaborate_previous'] = {**turn['elaborate'], 'planner_skipped': True}
                 result['retrieval_trace']['elaborate_excluded'] = turn['elaborate_excluded']

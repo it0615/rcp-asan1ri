@@ -414,7 +414,7 @@ def test_d2_at_most_three_quote_frames():
     frames = ' '.join(f'인터뷰 당시 한 주민은 “말{i}”라고 말했어요.' for i in range(6))
     out = fv.plain('앞 문장이에요. ' + frames + ' 끝 문장이에요.', 'answer')
     assert out == '앞 문장이에요. ' + ' '.join(f'인터뷰 당시 한 주민은 “말{i}”라고 말했어요.' for i in range(3)) + ' 끝 문장이에요.'
-    three = ' '.join(f'해당 기록에는 “말{i}”라고 나와요.' for i in range(3))
+    three = ' '.join(f'인터뷰 당시 한 주민은 “말{i}”라고 말했어요.' for i in range(3))
     assert fv.plain(three, 'answer') == three
 
 
@@ -460,9 +460,9 @@ def test_d3_needs_two_topic_words_all_present_and_a_records_negative():
     assert fv.plain(one_word, 'partial').endswith('주차에 대해서는 제가 가진 기록에서 찾지 못했어요.')
     plain_absence = '예전에는 버스가 없어요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
     assert fv.plain(plain_absence, 'partial').endswith('버스 시간표에 대해서는 제가 가진 기록에서 찾지 못했어요.')
-    partial_words = '버스 노선은 제가 가진 기록에서 확인되지 않아요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    partial_words = '버스 노선은 제가 가진 기록에 있어요. 시간표 내용은 알 수 없어요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
     assert '시간표에 대해서는' in fv.plain(partial_words, 'partial')
-    substring = '시간표가 기록에 없어요. 버스터미널은 있어요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
+    substring = '시간표를 말한 사람은 없어요. 버스터미널은 있어요. ‘버스 시간표’에 관해서는 이 발췌에서 확인하기 어려워요.'
     assert '시간표에 대해서는' in fv.plain(substring, 'partial')
     real = ('아산1리 이장 개인 전화번호는 제가 가진 기록에서 확인되지 않아요. 면사무소 번호는 있어요. '
             '‘이장 개인 전화번호’에 관해서는 이 발췌에서 확인하기 어려워요.')
@@ -566,9 +566,9 @@ def test_particles_after_the_new_noun(before, after):
 
 
 def test_a_following_ordinary_word_is_not_taken_for_a_particle():
-    out = fv.plain('이 발췌가운데 하나예요.', 'answer')
-    assert out in {'이 기록 가운데 하나예요.', '이 기록가운데 하나예요.'} and '이운데' not in out
-    assert '이운데' not in fv.plain('이 발췌가운데', 'answer')
+    # An unknown tail leaves the whole sentence unedited (never a half-rewritten one).
+    assert fv.plain('이 발췌가운데 하나예요.', 'answer') == '이 발췌가운데 하나예요.'
+    assert fv.plain('이 발췌가운데', 'answer') == '이 발췌가운데'
 
 
 def test_offers_exist_only_for_shall_i_replies_and_match_the_reply_text():
@@ -584,3 +584,69 @@ def test_offers_exist_only_for_shall_i_replies_and_match_the_reply_text():
 def test_a_question_mark_is_never_an_acknowledgement_or_acceptance(text):
     assert not fv.is_accept(text)
     assert fv.quick_kind(text) is None and fv.quick_kind(text, first_turn=True) is None
+
+
+# --- fix round 5 ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('tail,expected', [('와는', '과는'), ('로부터', '으로부터'), ('예요', '이에요'), ('였어요', '이었어요'),
+                                           ('라도', '이라도'), ('라면', '이라면'), ('는요', '은요'), ('를요', '을요')])
+def test_known_tails_follow_the_batchim_rule(tail, expected):
+    out = fv.plain(f'이 발췌{tail} 달라요.', 'answer', '다온')
+    assert '이 발췌' not in out and f'기록{expected}' in out
+
+
+@pytest.mark.parametrize('text', ['이 발췌가나다는 달라요.', '이 발췌뭐라고요 다르죠.'])
+def test_unknown_tails_leave_the_sentence_unedited(text):
+    assert fv.plain(text, 'answer', '다온') == text
+
+
+@pytest.mark.parametrize('text', ['“열린 인용 이야기예요. 이 발췌에서 끝.', '“가 “나” 다” 이 발췌에서 끝.', '“가” ” 이 발췌에서 끝.'])
+def test_unbalanced_or_nested_quotes_return_the_answer_unchanged(text):
+    assert fv.plain(text, 'answer', '다온') == text
+
+
+@pytest.mark.parametrize('quote', ['「이 발췌에서 확인하기 어려워요」', '『제공된 자료에는』', '〈이 발췌〉', '‘제공된 자료에는 [청취불명]’'])
+def test_other_quotation_marks_protect_their_contents(quote):
+    assert quote in fv.plain(f'{quote}라고 해요.', 'answer', '다온')
+
+
+def test_transcription_markers_go_outside_quotes_only():
+    out = fv.plain('그때는 [청취불명] 어려웠대요 [웃음] 정말요. “그래 [청취불명] 맞아”', 'answer', '다온')
+    assert out == '그때는 어려웠대요 정말요. “그래 [청취불명] 맞아”'
+    assert fv.plain('배열 [1] 과 [abc] 예요.', 'answer', '다온') == '배열 [1] 과 [abc] 예요.'
+
+
+def test_a_not_found_content_sentence_makes_the_limit_sentence_go():
+    out = fv.plain('이장 전화번호는 확인되지 않았어요. ‘이장 번호’에 관해서는 이 발췌에서 확인하기 어려워요.', 'answer', '다온')
+    assert out.count('확인') == 1 and '찾지 못했어요' not in out and out.endswith('수 있어요.')
+
+
+def test_a_found_content_sentence_keeps_its_limit_sentence():
+    out = fv.plain('여민루는 누각이에요. ‘주차’에 관해서는 이 발췌에서 확인하기 어려워요.', 'answer', '다온')
+    assert '주차에 대해서는 제가 가진 기록에서 찾지 못했어요.' in out
+
+
+def test_provided_material_wording_is_replaced():
+    out = fv.plain('제공된 자료에는 언급이 없어요. 제공된 자료에서 찾지 못했어요.', 'answer', '다온')
+    assert '제공된' not in out and '제가 가진 기록에는' in out and '제가 가진 기록에서' in out
+    assert '“제공된 자료에는”' in fv.plain('“제공된 자료에는”이라고 적혀 있어요.', 'answer', '다온')
+
+
+def test_adjacent_record_frames_become_also_frames_but_resident_frames_do_not():
+    out = fv.plain('해당 기록에는 “가”라고 나와요. 해당 기록에는 “나”라고 나와요. 해당 기록에는 “다”라고 나와요.', 'answer', '다온')
+    assert out == '해당 기록에는 “가”라고 나와요. 또 “나”라고도 나와요. 또 “다”라고도 나와요.'
+    resident = '인터뷰 당시 한 주민은 “가”라고 말했어요. 인터뷰 당시 한 주민은 “나”라고 말했어요.'
+    assert fv.plain(resident, 'answer', '다온') == resident
+    apart = '해당 기록에는 “가”라고 나와요. 그리고 좋아요. 해당 기록에는 “나”라고 나와요.'
+    assert fv.plain(apart, 'answer', '다온') == apart
+
+
+def test_oral_turn_and_chain():
+    t = lambda ids, content=None: {'citations': [{'id': i} for i in ids], **({'source_request': {'content': content}} if content else {})}
+    assert fv.oral_turn(t(['a'], 'recollection')) and fv.oral_turn(t(['a'], 'traditional_narrative'))
+    assert not fv.oral_turn(t(['a'], 'facts')) and not fv.oral_turn(t([], 'recollection'))
+    assert fv.oral_turn(t(['a']), lambda i: 'audio')
+    assert not fv.oral_turn(None) and not fv.oral_turn({'citations': 'x'})
+    chain = fv.oral_chain([t(['z']), t(['a', 'b'], 'recollection'), t(['c'], 'recollection')])
+    assert set(chain) == {'a', 'b', 'c'}
+    assert not fv.oral_chain([t(['a'], 'recollection'), t(['z'])])

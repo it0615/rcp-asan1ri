@@ -721,6 +721,7 @@ def test_offer_expires_after_another_turn_and_other_answers_are_not_rewritten(mo
     assert inner.calls == ['여민루가 뭐야?', '응'] and 'accepted_offer' not in result['retrieval_trace']
     session = {}
     guide.ask('심심해', session, persona='다온')
+    guide.ask('여민루가 뭐야?', session, persona='다온')
     guide.ask('알겠어', session, persona='다온')
     assert inner.calls[-1] == '알겠어'
 
@@ -786,3 +787,127 @@ def test_accepted_realtime_offer_runs_the_example_shown_in_the_reply(monkeypatch
     shown = guide.ask('오늘 날씨 어때?', session, persona=persona)['answer']
     guide.ask('응', session, persona=persona)
     assert '‘' + inner.calls[0] + '’' in shown
+
+
+# --- fix round 5 ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('word', ['알겠어', '알았어', '그래 알겠어', '괜찮아', '아니', '아니야', '됐어'])
+@pytest.mark.parametrize('mood', ['심심해', '배고파'])
+def test_a_non_yes_after_an_offer_closes_it_without_running_the_question(monkeypatch, word, mood):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    guide.ask(mood, session, persona='다온')
+    result = guide.ask(word, session, persona='다온')
+    assert inner.calls == [] and result['mode'] == 'conversation'
+    assert 'accepted_offer' not in result['retrieval_trace']
+    assert 'offer' not in session
+
+
+def test_the_hungry_offer_text_names_the_question_it_stores(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    result = guide.ask('배고파', session, persona='다온')
+    assert '맛집' in result['answer'] and '옛이야기' not in result['answer']
+    guide.ask('응', session, persona='다온')
+    assert inner.calls == ['맛집 있어?']
+
+
+def test_an_offer_does_not_survive_a_turn_that_raised(monkeypatch):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    guide = VisitorGuide(inner)
+    session = {}
+    guide.ask('심심해', session, persona='다온')
+
+    def boom(*a, **k):
+        raise RuntimeError('x')
+    inner.ask = boom
+    with pytest.raises(RuntimeError):
+        guide.ask('여민루가 뭐야?', session, persona='다온')
+    assert 'offer' not in session and 'quick' not in session
+
+
+def test_offer_off_leaves_the_session_alone(monkeypatch):
+    env(monkeypatch, '')
+    session = {'offer': {'question': 'q', 'answer': 'a', 'n': 1}}
+    VisitorGuide(Inner()).ask('응', session, persona='다온')
+    assert 'offer' in session
+
+
+def test_elaboration_after_a_free_choice_oral_story_is_handled(monkeypatch):
+    """The trace: the story came from the regular packet, not a fixed scene; the bare follow-up must not reach the planner."""
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=1)
+    session = {'persona': '다온', 'turns': [{'question': '기억에 남는 거 있어?', 'answer': 'a',
+                                           'citations': [{'id': 'EV3'}, {'id': 'EV4'}],
+                                           'source_request': {'content': 'recollection', 'scene': 1,
+                                                               'include': ['project_interview']}}]}
+    result = VisitorGuide(inner).ask('더 자세히', session, persona='다온')
+    trace = result['retrieval_trace']
+    assert trace['elaborate_previous'] and trace.get('planner_skipped', True)
+    assert trace['elaborate_excluded']['prior_ids'] == ['EV3', 'EV4']
+    assert 3 not in inner.writer_refs and 4 not in inner.writer_refs
+
+
+def test_elaboration_after_a_document_turn_without_oral_marks_is_still_left_alone(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=0)
+    session = {'persona': '다온', 'turns': [{'question': 'q', 'answer': 'a', 'citations': [{'id': 'EV3'}],
+                                           'source_request': {'content': 'facts'}}]}
+    result = VisitorGuide(inner).ask('더 자세히', session, persona='다온')
+    assert 'elaborate_previous' not in result['retrieval_trace']
+
+
+class Cut:
+    def __init__(self, finishes):
+        self.finishes, self.budgets = list(finishes), []
+
+    def generate_json(self, messages, schema, max_tokens):
+        self.budgets.append(max_tokens)
+        return json.dumps({'action': 'answer', 'claims': [], 'missing': '', 'clarification': ''}), self.finishes.pop(0)
+
+
+def env_on():
+    import os
+    return 'retry_unfinished' in os.environ.get('ASAN_VISITOR_SWITCHES', '')
+
+
+def run_cut(finishes):
+    backend = Cut(finishes)
+    turn = base_turn(['retry_unfinished'] if env_on() else [], photos=[], regular_refs=5, scene_refs=[[] for _ in range(5)],
+                     scene_ids=[set() for _ in range(5)], scene_texts=['']*5, document_refs=[3, 4], document_names={3: [], 4: []},
+                     photo_refs={}, families={**FAMILIES}, span_origins={}, scope=SourceRequest((), (), '주제', 0))
+    token = CURRENT.set(turn)
+    try:
+        out = VisitorWriter(backend).generate_json(
+            [{'role': 'system', 'content': 't'}, {'role': 'user', 'content': json.dumps({'question': 'q', 'recent_dialogue': [], 'oral_episodes': [], 'sources': []})}],
+            base._DRAFT, 600)
+    finally:
+        CURRENT.reset(token)
+    return backend, turn, out
+
+
+def test_retry_unfinished_retries_once_with_a_larger_budget(monkeypatch):
+    env(monkeypatch, 'retry_unfinished')
+    backend, turn, out = run_cut(['length', 'stop'])
+    assert backend.budgets == [600, 1000] and out[1] == 'stop'
+    assert turn['generation_retry'] == {'budget': 1000, 'finish': 'length'}
+
+
+def test_retry_unfinished_gives_up_after_the_second_failure(monkeypatch):
+    env(monkeypatch, 'retry_unfinished')
+    backend, turn, out = run_cut(['length', 'length'])
+    assert backend.budgets == [600, 1000] and out[1] == 'length'
+
+
+def test_no_retry_when_the_first_draft_finished_or_the_switch_is_off(monkeypatch):
+    env(monkeypatch, 'retry_unfinished')
+    backend, turn, _ = run_cut(['stop'])
+    assert backend.budgets == [600] and 'generation_retry' not in turn
+    env(monkeypatch, '')
+    backend, turn, out = run_cut(['length'])
+    assert backend.budgets == [600] and out[1] == 'length' and 'generation_retry' not in turn

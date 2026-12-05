@@ -145,6 +145,8 @@ _BYE = (r'(?:안녕히(?:계세요|가세요|계십시오|가십시오)|잘있�
 THANKS = re.compile(_THANKS)
 BYE = re.compile(_BYE)
 CLOSING = re.compile(r'(?:응|네|넵|예)?(?:' + _THANKS + '|' + _BYE + r')(?:' + _THANKS + '|' + _BYE + ')?')
+# Not a yes: said right after the bot offered something, it closes the offer.
+DECLINE = re.compile(r'(?:그래)?(?:알겠어|알았어|알겠습니다)(?:요)?|괜찮아(?:요)?|아니(?:야|요|에요)?|아냐|됐어(?:요)?|됐어요|싫어(?:요)?')
 ACK = re.compile(r'(?:응+|네+|넵+|넹|넴|예|웅|ㅇ+|알겠어(?:요)?|알겠습니다|알았어(?:요)?|알았습니다|오키|오케이|ㅇㅋ|ok|okay)')
 MOOD = re.compile(r'(?:심심(?:해|하다|하네|한데)?|지루(?:해|하다|하네)|외로워|외롭다|외롭네|우울해|우울하다|졸려|졸리다|'
                   r'배고파|배고프다|배고프네|피곤해|피곤하다)')
@@ -222,7 +224,7 @@ def story_context(previous, kind_of=None):
     return False
 
 
-def quick_kind(question, mid_topic=False, after_question=False, first_turn=None):
+def quick_kind(question, mid_topic=False, after_question=False, first_turn=None, offer_pending=False):
     """greeting | identity | help | realtime | closing | mood | whatis, or None when the utterance is more than the move.
 
     mid_topic is True when the previous turn cited records: forms without an explicit self or now anchor
@@ -235,6 +237,8 @@ def quick_kind(question, mid_topic=False, after_question=False, first_turn=None)
             return None
         table = [('greeting', GREETING), ('identity', IDENTITY_ANCHORED), ('help', HELP_ANCHORED),
                  ('realtime', REALTIME_ANCHORED), ('closing', CLOSING), ('mood', MOOD)]
+        if offer_pending and not _asks_back(question):
+            table.append(('closing', DECLINE))
         if not mid_topic:
             table += [('identity', IDENTITY_LOOSE), ('help', HELP_LOOSE), ('realtime', REALTIME_LOOSE),
                       ('whatis', WHATIS_SERVICE)]
@@ -251,6 +255,8 @@ def quick_kind(question, mid_topic=False, after_question=False, first_turn=None)
 
 
 def closing_kind(question):
+    if any(DECLINE.fullmatch(f) for f in _forms(key(question))) and not any(ACK.fullmatch(f) for f in _forms(key(question))):
+        return 'decline'
     return 'thanks' if re.search('고마|고맙|감사|ㄱㅅ|땡큐|땡스|thank|thx', key(question)) else \
         ('bye' if any(BYE.search(f) for f in _forms(key(question))) else 'ack')
 
@@ -312,6 +318,7 @@ _CLOSING = {
                '다온': '도움이 됐다니 기뻐요. 이웃들의 이야기가 또 궁금해지면 언제든 다시 찾아 주세요.'},
     'bye': {'아루': '안녕히 가세요. 아산1리가 궁금해지면 또 놀러 오세요.',
             '다온': '안녕히 가세요. 이웃들의 이야기가 그리워지면 또 놀러 오세요.'},
+    'decline': {'아루': '알겠어요. 필요하면 언제든 말씀해 주세요.', '다온': '알겠어요. 필요하면 언제든 말씀해 주세요.'},
     'ack': {'아루': '네, 좋아요. 궁금한 게 더 있으면 편하게 물어봐 주세요.',
             '다온': '네, 좋아요. 궁금한 게 더 있으면 편하게 물어봐 주세요.'},
 }
@@ -322,7 +329,7 @@ _MOOD_OFFER = {
 }
 _MOOD_HUNGRY = {
     '아루': '‘' + _OFFERED_HUNGRY + '’라고 물어보시면 기록에 있는 곳을 알려드려요.',
-    '다온': '‘' + _OFFERED_HUNGRY + '’라고 물어보시면 기록에 있는 곳을 알려드려요. 아니면 옛이야기를 하나 들려드릴까요?',
+    '다온': '‘' + _OFFERED_HUNGRY + '’라고 물어보시면 기록에 있는 곳을 알려드려요.',
 }
 
 
@@ -443,6 +450,40 @@ def scene_chain(previous, scene_rows):
         return 0, set()
 
 
+_ORAL_CONTENT = {'recollection', 'traditional_narrative'}
+
+
+def oral_turn(turn, kind_of=None):
+    """Did this turn cite oral evidence (resident interview or folklore recording)?
+
+    Two signals: a cited id whose stored kind is audio, or a source request for a recollection or traditional
+    narrative that produced citations. A free-choice story is often cited from the regular packet, not from one
+    of the fixed scenes, so scene membership alone is not enough.
+    """
+    try:
+        ids = [a.get('id') for a in (turn.get('citations') or []) if isinstance(a, dict) and a.get('id')]
+        if not ids:
+            return False
+        if (turn.get('source_request') or {}).get('content') in _ORAL_CONTENT:
+            return True
+        return bool(kind_of) and any(kind_of(i) == 'audio' for i in ids)
+    except Exception:
+        return False
+
+
+def oral_chain(previous, kind_of=None):
+    """Evidence ids cited by the unbroken run of latest turns that cited oral evidence (empty if the last did not)."""
+    ids = set()
+    try:
+        for turn in reversed(previous or ()):
+            if not oral_turn(turn, kind_of):
+                break
+            ids |= cited_ids([turn])
+    except Exception:
+        return set()
+    return ids
+
+
 def row_id(row):
     if isinstance(row, dict):
         return row.get('evidence_id') or row.get('id')
@@ -518,22 +559,66 @@ _K2 = '더 자세한 내용은 기록에서 확인하지 못했어요.'
 _K3 = '지금도 그런지는 가기 전에 한 번 확인해 보세요.'
 _K4 = '그건 제가 가진 기록에서 찾지 못했어요.'
 _QUOTED_OTHER = re.compile(r'‘[^’]*’|"[^"]*"')
-_END = r"(?=\s|[.,!?…)\]”’\"']|$)"
-_EXCERPT = re.compile(r'이 발췌(?:(?P<j>[가-힣]{1,3})' + _END + ')?')
-# Consonant-final noun: the allomorph that follows 기록.
-_PARTICLE = {'와': '과', '로': '으로', '로는': '으로는', '로서': '으로서', '로써': '으로써', '로도': '으로도', '로만': '으로만',
-             '가': '이', '는': '은', '를': '을', '랑': '이랑', '라고': '이라고', '나': '이나', '든': '이든', '야': '이야',
-             '라는': '이라는', '라서': '이라서'}
-_KEEP = {'에', '에는', '에서', '에서는', '에서도', '에도', '도', '만', '의', '까지', '부터', '처럼', '보다', '과', '은', '이', '을',
-         '이랑', '으로', '으로는', '으로서', '으로써', '으로도', '으로만', '이라고', '이나', '이든', '이야', '이라는', '이라서', '께', '마저', '조차'}
+# Quotations of a source: nothing inside them is ever edited. A ‘X’ followed by the limit wording is the topic of rule 1.
+_MASKED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|〈[^〉]*〉|‘[^’]*’(?!에 관해서는 이 발췌에서)')
+_EXCERPT = re.compile(r'이 발췌(?P<j>[가-힣]{0,6})(?![가-힣])')
+# What follows 기록 (a consonant-final noun) for each tail we know; any other tail leaves the sentence unedited.
+_TAILS = {
+    '': '', '와': '과', '와는': '과는', '와도': '과도', '로': '으로', '로는': '으로는', '로서': '으로서', '로써': '으로써',
+    '로도': '으로도', '로만': '으로만', '로부터': '으로부터', '가': '이', '는': '은', '를': '을', '랑': '이랑',
+    '라고': '이라고', '나': '이나', '든': '이든', '야': '이야', '라는': '이라는', '라서': '이라서', '라도': '이라도',
+    '라면': '이라면', '예요': '이에요', '였어요': '이었어요', '였다': '이었다', '는요': '은요', '를요': '을요', '다': '이다',
+    '에': '에', '에는': '에는', '에도': '에도', '에만': '에만', '도': '도', '만': '만', '의': '의', '까지': '까지',
+    '부터': '부터', '처럼': '처럼', '보다': '보다', '께': '께', '마저': '마저', '조차': '조차',
+    '과': '과', '과는': '과는', '과도': '과도', '은': '은', '이': '이', '을': '을', '으로': '으로', '으로는': '으로는',
+    '으로서': '으로서', '으로써': '으로써', '으로도': '으로도', '으로만': '으로만', '으로부터': '으로부터',
+    '이랑': '이랑', '이라고': '이라고', '이나': '이나', '이든': '이든', '이야': '이야', '이라는': '이라는',
+    '이라서': '이라서', '이라도': '이라도', '이라면': '이라면', '이에요': '이에요', '이었어요': '이었어요',
+    '이다': '이다', '은요': '은요', '을요': '을요',
+}
+
+
+def _supported(match):
+    tail = match['j']
+    return tail in _TAILS or tail.startswith('에서')
 
 
 def _excerpt(match):
-    particle = match['j'] or ''
-    if particle in _PARTICLE:
-        particle = _PARTICLE[particle]
-    return '이 기록' + particle
+    tail = match['j']
+    if tail.startswith('에서'):
+        return '제가 가진 기록' + tail
+    return '이 기록' + _TAILS[tail]
 
+
+def _rewrite_excerpt(text):
+    """이 발췌 -> 이 기록 with the right particle, sentence by sentence; a sentence with a tail we do not know is kept as is."""
+    parts = re.split(r'((?<=[.!?])\s+)', text)
+    for i in range(0, len(parts), 2):
+        found = list(_EXCERPT.finditer(parts[i]))
+        if found and all(_supported(m) for m in found):
+            parts[i] = _EXCERPT.sub(_excerpt, parts[i])
+    return ''.join(parts)
+
+
+def _quotes_ok(text):
+    """“ ” must pair up and must not nest in the same style, or no rewriting is attempted."""
+    depth = 0
+    for ch in text:
+        if ch == '“':
+            depth += 1
+            if depth > 1:
+                return False
+        elif ch == '”':
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+_MARKER = re.compile(r'[ \t]*\[[가-힣]{1,6}\][ \t]*')
+_NOT_FOUND = re.compile(r'(?:확인하기 어려워요|확인하기 어렵습니다|확인되지 않(?:았어요|아요|았습니다|습니다)|찾지 못(?:했어요|했습니다|해요)|'
+                        r'언급이 없(?:어요|습니다)|나와 있지 않(?:아요|습니다)|기록에 없(?:어요|습니다)|자료에 없(?:어요|습니다))[.]?$')
+_ADJACENT_FRAME = re.compile('(해당 기록에는 )(\\d+)(라고 나와요\\.)')
 
 _NEGATIVE = re.compile(r'확인되지 않|확인하기 어렵|찾지 못|나와 있지 않|적혀 있지 않|기록에 없|자료에 없')
 _FRAME_SENTENCE = re.compile(r'(?: |^)(?:해당 기록에는|인터뷰 당시 한 주민은|인터뷰 당시의 발화에는|해당 지면의 잠정 OCR 판독에는|'
@@ -592,6 +677,8 @@ def _restore(text, held):
 
 
 def _plain(answer, mode, persona, asked=(), turns=0):
+    if not _quotes_ok(answer):
+        return answer
     text = _frames(answer)
     held = []
 
@@ -600,11 +687,15 @@ def _plain(answer, mode, persona, asked=(), turns=0):
         return '%d' % (len(held) - 1)
 
     # Quotations are masked first: nothing inside them is edited, and a lead-in is only a lead-in outside one.
-    text = _LEAD_IN.sub(r'\1', _QUOTED.sub(hide, text))
+    text = _LEAD_IN.sub(r'\1', _MASKED.sub(hide, text))
+    if _MARKER.search(text):
+        # Transcription markers such as [청취불명] are not for visitors.
+        text = _MARKER.sub(' ', text).strip(' \t')
     frames = list(_FRAME_SENTENCE.finditer(text))
     if len(frames) > MAX_FRAMES:
         for m in reversed(frames[MAX_FRAMES:]):
             text = text[:m.start()] + text[m.end():]
+    text = _adjacent_frames(text)
     found = []
     for m in _LIMITS.finditer(text):
         if m['k1']:
@@ -615,17 +706,23 @@ def _plain(answer, mode, persona, asked=(), turns=0):
             found.append((m, 3, _K3))
         else:
             found.append((m, 4, _K4))
+    said_absent = False
     if found:
         kinds = {kind for _, kind, _ in found}
         rest = _LIMITS.sub('', text)
         contentless = not ''.join(rest.split())
         chosen, kept_main, seen_three = [], False, False
         for m, kind, replacement in found:
+            before = [x for x in re.split(r'(?<=[.!?])\s+', _LIMITS.sub('', text[:m.start()]).strip()) if x]
             if kind == 3:
                 keep = not contentless and not seen_three
                 seen_three = seen_three or keep
             elif kind == 2 and 1 in kinds:
                 keep = False
+            elif kind == 1 and before and any(_NOT_FOUND.search(x) for x in before):
+                # A content sentence already says it was not found.
+                keep = False
+                said_absent = True
             elif kind == 1 and not contentless and _redundant(m['x'], rest):
                 keep = False
             else:
@@ -659,9 +756,29 @@ def _plain(answer, mode, persona, asked=(), turns=0):
             out.append(text[cursor:])
             text = ''.join(out).rstrip(' \t') if cursor >= len(text) else ''.join(out)
     text = _QUOTED_OTHER.sub(hide, text)
-    text = text.replace('방문객이 물은', '물으신').replace('이 발췌에서', '제가 가진 기록에서')
-    text = _EXCERPT.sub(_excerpt, text)
+    text = text.replace('방문객이 물은', '물으신').replace('제공된 자료에는', '제가 가진 기록에는').replace(
+        '제공된 자료에서', '제가 가진 기록에서')
+    text = _rewrite_excerpt(text)
+    sentences = [x for x in re.split(r'(?<=[.!?])\s+', text.strip()) if x]
+    if said_absent and sentences and all(_NOT_FOUND.search(x) for x in sentences) and '답해 드릴 수 있어요' not in text:
+        # Only not-found sentences are left: the same one suggestion as for an unanswered question.
+        extra = suggestion(persona, asked, turns)
+        if extra:
+            text = text.rstrip() + ' ' + extra
     return _restore(text, held)
+
+
+def _adjacent_frames(text):
+    """Two or more adjacent 해당 기록에는 frames: the second and later read 또 “…”라고도 나와요. (resident frames are left)."""
+    out, cursor, previous_end = [], 0, None
+    for m in _ADJACENT_FRAME.finditer(text):
+        if previous_end is not None and m.start() == previous_end + 1 and text[previous_end] == ' ':
+            out.append(text[cursor:m.start()])
+            out.append('또 ' + m.group(2) + '라고도 나와요.')
+            cursor = m.end()
+        previous_end = m.end()
+    out.append(text[cursor:])
+    return ''.join(out)
 
 
 def plain(answer, mode='', persona=None, asked=(), turns=0):
