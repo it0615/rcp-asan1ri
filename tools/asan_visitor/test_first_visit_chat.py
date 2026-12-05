@@ -40,7 +40,7 @@ class Inner:
         session.update(persona=persona, turns=[*turns[-7:], {'question': question.strip(), 'answer': self.answer,
                                                            'citations': [{'id': 'EV-1'}]}])
         return {'persona': persona, 'mode': self.mode, 'answer': self.answer, 'items': copy.deepcopy(self.items),
-                'retrieval_trace': {'packet_ids': []}}
+                'retrieval_trace': {'packet_ids': ['p'] * 10}}
 
 
 def env(monkeypatch, value):
@@ -159,6 +159,7 @@ def test_elaboration_resolves_against_previous_turn_without_planner(monkeypatch)
     assert selected and selected[0]['question'] == '옛날엔 어땠어?'
     assert inner.planned == []
     assert result['retrieval_trace']['elaborate_previous'] == {'turn': 1, 'query': '옛날엔 어땠어?', 'planner_skipped': True}
+    assert result['retrieval_trace']['elaborate_excluded'] == {'prior_ids': ['EV-1']}
     assert '_resolve' not in inner.__dict__
 
 
@@ -223,10 +224,13 @@ def base_turn(on, **extra):
 
 def test_elaboration_pins_the_scene_the_previous_answer_cited(monkeypatch):
     previous = [{'question': 'x', 'answer': 'y', 'citations': [{'id': 'EV-9'}]}]
-    turn = base_turn(['elaborate_previous'], previous_turns=previous, elaborate={'turn': 1, 'query': 'x'})
+    turn = base_turn(['elaborate_previous'], previous_turns=previous, elaborate={'turn': 1, 'query': 'x'},
+                     elaborate_applied=True)
     _, _, turn = run_search(monkeypatch, turn)
     assert turn['scope'].scene == 2
-    turn = base_turn([], previous_turns=previous, elaborate={'turn': 1, 'query': 'x'})
+    declined = base_turn(['elaborate_previous'], previous_turns=previous, elaborate={'turn': 1, 'query': 'x'})
+    assert run_search(monkeypatch, declined)[2]['scope'].scene == 0
+    turn = base_turn([], previous_turns=previous, elaborate={'turn': 1, 'query': 'x'}, elaborate_applied=True)
     assert run_search(monkeypatch, turn)[2]['scope'].scene == 0
 
 
@@ -282,7 +286,8 @@ def test_writer_excludes_told_evidence():
 
 def test_writer_excludes_the_whole_oral_scene():
     turn = story_run(['story_variety'], {SCENE_ID}, scene=2)
-    assert turn['writer_refs'] == [3, 4]
+    # The chosen scene was told: the regular packet (minus what was told) is used instead of giving up.
+    assert turn['writer_refs'] == [1, 3, 4, 5] and 'exhausted' not in turn['story_excluded']
     assert story_run(['story_variety'], {SCENE_ID})['writer_refs'] == [1, 3, 4, 5]
     assert turn['story_excluded']['writer_ids'] == [SCENE_ID]
 
@@ -389,3 +394,209 @@ def test_everything_off_matches_the_inner_result_exactly(monkeypatch):
     assert set(result['retrieval_trace']) == {'packet_ids', 'switches', 'source_request', 'writer_eligible',
                                               'rejected_out_of_packet_claims', 'presentation'}
     assert inner.planned == ['더 자세히 알려줘']
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+class Ranked(list):
+    """Stands in for RankedSources: a list with extra attributes the follow-up retriever depends on."""
+
+    def __init__(self, rows, supplement, trace, windows):
+        super().__init__(rows)
+        self.supplement, self.trace, self.windows = supplement, trace, windows
+
+
+def test_story_filter_keeps_the_ranked_sources_container(monkeypatch):
+    from tools.asan_visitor import chat
+    monkeypatch.setattr(chat.source_request, 'resolve', lambda *a: SourceRequest((), (), '주제', 0))
+    monkeypatch.setattr(chat.previous_quote, 'select', lambda *a: None)
+    ranked = Ranked([{'id': 'EV-1'}, {'id': 'EV-2'}, {'id': 'EV-3'}], ['s'], {'t': 1}, ['w'])
+    refs = fake_references([[{'id': 'EV-1'}]], [])
+    refs.engine.search_resolved = lambda original, topic, **kw: (ranked, {})
+    turn = base_turn(['story_variety'], story_prior_ids={'EV-1'}, story_excluded={'prior_ids': ['EV-1']})
+    token = CURRENT.set(turn)
+    try:
+        rows, _ = refs.search_resolved('q', 'q', history=['h'], context=True, limit=8, graph=True)
+    finally:
+        CURRENT.reset(token)
+    assert rows is ranked and type(rows) is Ranked
+    assert (rows.supplement, rows.trace, rows.windows) == (['s'], {'t': 1}, ['w'])
+    assert [r['id'] for r in rows] == ['EV-2', 'EV-3']
+
+
+class WriterInner(Inner):
+    """An inner chat whose answer step runs the real VisitorWriter over a canned packet."""
+
+    def __init__(self, scene=0, scene_extra=False, **state):
+        super().__init__(answer='이번에 찾은 자료로는 물으신 내용을 확인하기 어려워요.', mode='uncertain', hook=self._write)
+        self.scene, self.scene_extra, self.state, self.sent = scene, scene_extra, state, []
+
+    def _write(self, turn):
+        question = self.calls[-1]
+        sources = [group(1, True), group(2, True), group(3), group(4), group(5)]
+        scene_refs, scene_ids = [2], {SCENE_ID}
+        origins = {1: ('EV1', 'r', 0), 2: (SCENE_ID, 'r', 0), 3: ('EV3', 'r', 0), 4: ('EV4', 'r', 0), 5: ('EV5', 'r', 0)}
+        if self.scene_extra:
+            sources.append(group(6, True))
+            origins[6] = ('SEG-S2', 'r', 0)
+            scene_refs, scene_ids = [2, 6], {SCENE_ID, 'SEG-S2'}
+        refs = [[] for _ in range(5)]
+        ids = [set() for _ in range(5)]
+        refs[1], ids[1] = scene_refs, scene_ids
+        turn.update(photos=[], regular_refs=5, scene_refs=refs, scene_ids=ids, scene_texts=['', SCENE_TEXT, '', '', ''],
+                    document_refs=[3, 4], document_names={3: [], 4: []}, photo_refs={}, families={**FAMILIES, 6: 'project_interview'},
+                    span_origins=origins, scope=SourceRequest((), (), '이야기', self.scene))
+        data = {'question': question, 'recent_dialogue': [], 'oral_episodes': [], 'sources': sources}
+        backend = Backend()
+        inner = backend.generate_json
+
+        def record(messages, schema, max_tokens):
+            self.sent.append(messages)
+            return inner(messages, schema, max_tokens)
+        backend.generate_json = record
+        VisitorWriter(backend).generate_json(
+            [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
+        self.writer_refs = turn['writer_refs']
+
+
+def told(*ids):
+    return [{'question': '재밌는 얘기 해줘', 'answer': 'a', 'citations': [{'id': i} for i in ids]}]
+
+
+def test_story_fallback_when_the_chosen_scene_was_told_goes_through_ask(monkeypatch):
+    env(monkeypatch, 'story_variety')
+    inner = WriterInner(scene=2)
+    result = VisitorGuide(inner).ask('다른 얘기도 해줘', {'persona': '다온', 'turns': told(SCENE_ID)}, persona='다온')
+    assert inner.writer_refs == [1, 3, 4, 5]
+    assert len(inner.sent) == 1
+    assert 'exhausted' not in result['retrieval_trace']['story_excluded']
+    assert '새 이야기' not in result['answer']
+
+
+def test_story_exhausted_only_when_regular_packet_is_also_told(monkeypatch):
+    env(monkeypatch, 'story_variety')
+    inner = WriterInner(scene=2)
+    result = VisitorGuide(inner).ask('다른 얘기도 해줘',
+                                     {'persona': '다온', 'turns': told(SCENE_ID, 'EV1', 'EV3', 'EV4', 'EV5')}, persona='다온')
+    assert inner.writer_refs == [] and inner.sent == []
+    assert result['retrieval_trace']['story_excluded']['exhausted'] is True
+    assert result['mode'] == 'uncertain' and '새 이야기' in result['answer']
+
+
+def elaboration_session(*ids):
+    return {'persona': '아루', 'turns': [{'question': '옛날엔 어땠어?', 'answer': 'a', 'citations': [{'id': i} for i in ids]}]}
+
+
+def test_elaboration_prefers_uncited_passages_of_the_scene(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=2, scene_extra=True)
+    result = VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session(SCENE_ID), persona='아루')
+    assert inner.writer_refs == [3, 4, 6] and len(inner.sent) == 1
+    excluded = result['retrieval_trace']['elaborate_excluded']
+    assert excluded['prior_ids'] == [SCENE_ID] and excluded['writer_ids'] == [SCENE_ID]
+
+
+def test_elaboration_with_nothing_new_in_the_scene_says_so_without_a_model_call(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=2, scene_extra=True)
+    session = elaboration_session(SCENE_ID, 'SEG-S2')
+    result = VisitorGuide(inner).ask('더 자세히 알려줘', session, persona='아루')
+    assert inner.writer_refs == [] and inner.sent == []
+    assert result['mode'] == 'uncertain' and result['items'] == []
+    assert '더 자세한 내용이 없어요' in result['answer'] and '대신' in result['answer']
+    assert session['turns'][-1]['answer'] == result['answer']
+    assert result['retrieval_trace']['elaborate_excluded']['exhausted'] is True
+
+
+def test_elaboration_document_answer_excludes_cited_and_stops_when_nothing_else(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = WriterInner(scene=0)
+    VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session('EV3'), persona='아루')
+    assert inner.writer_refs == [1, 2, 4, 5]
+    inner = WriterInner(scene=0)
+    result = VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session(SCENE_ID, 'EV1', 'EV3', 'EV4', 'EV5'), persona='아루')
+    assert inner.writer_refs == [] and '더 자세한 내용이 없어요' in result['answer']
+
+
+def test_elaboration_flag_and_exclusion_absent_when_the_override_was_declined(monkeypatch):
+    env(monkeypatch, 'elaborate_previous')
+    inner = Inner()
+    inner.__dict__['_resolve'] = inner._resolve
+    result = VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session('EV-1'), persona='아루')
+    assert 'elaborate_previous' not in result['retrieval_trace'] and 'elaborate_excluded' not in result['retrieval_trace']
+    assert inner.planned == ['더 자세히 알려줘']
+
+
+def test_elaboration_off_never_excludes(monkeypatch):
+    env(monkeypatch, '')
+    inner = WriterInner(scene=2, scene_extra=True)
+    VisitorGuide(inner).ask('더 자세히 알려줘', elaboration_session(SCENE_ID), persona='아루')
+    assert inner.writer_refs == [2, 3, 4, 6]
+
+
+@pytest.mark.parametrize('text', ['이름이 뭐야?', '몇 시야?', '며칠이야?', '날짜 알려줘', '어떻게 이용하면 돼?', '뭐 하면 돼?', '가짜야?', '사람이야?'])
+def test_quick_reply_does_not_hijack_followups_mid_topic(monkeypatch, text):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    result = VisitorGuide(inner).ask(text, {'persona': '아루', 'turns': told('EV-1')}, persona='아루')
+    assert inner.calls == [text] and 'quick_reply' not in result['retrieval_trace']
+    quiet = Inner()
+    assert VisitorGuide(quiet).ask(text, {}, persona='아루')['retrieval_trace'].get('quick_reply')
+    uncited = {'persona': '아루', 'turns': [{'question': '안녕', 'answer': 'a', 'citations': []}]}
+    assert VisitorGuide(Inner()).ask(text, uncited, persona='아루')['retrieval_trace'].get('quick_reply')
+
+
+@pytest.mark.parametrize('text', ['너 누구야', '너 AI야?', '오늘 날씨 어때?', '지금 몇 시야?', '안녕'])
+def test_anchored_quick_reply_fires_mid_topic(monkeypatch, text):
+    env(monkeypatch, 'quick_replies')
+    inner = Inner()
+    result = VisitorGuide(inner).ask(text, {'persona': '아루', 'turns': told('EV-1')}, persona='아루')
+    assert inner.calls == [] and result['retrieval_trace']['quick_reply']
+
+
+def test_bare_another_needs_a_story_before_it(monkeypatch):
+    env(monkeypatch, 'story_variety')
+    seen = {}
+    place = [{'question': '카페 있어?', 'answer': 'a', 'citations': [{'id': 'EV-1'}]}]
+    VisitorGuide(Inner(hook=lambda t: seen.update(a=dict(t)))).ask('다른 건 없어?', {'persona': '아루', 'turns': place}, persona='아루')
+    assert 'story_prior_ids' not in seen['a']
+    VisitorGuide(Inner(hook=lambda t: seen.update(b=dict(t)))).ask('다른 건 없어?', {'persona': '아루', 'turns': told('EV-1')}, persona='아루')
+    assert seen['b']['story_prior_ids'] == {'EV-1'}
+
+
+def test_quick_turn_matches_a_real_conversation_turn_through_the_real_chain(monkeypatch):
+    from tools.asan_ontology_followup.chat import FollowupChat
+
+    class Gen:
+        backend = 'fake'
+
+        def generate_json(self, messages, schema, max_tokens):
+            out = ({'query': 'q', 'context': False, 'turns': []} if schema is base._PLAN else
+                   {'action': 'introduce', 'claims': [], 'missing': '', 'clarification': ''})
+            return json.dumps(out), 'stop'
+
+    def search_resolved(original, resolved, **options):
+        CURRENT.get()['scope'] = SourceRequest((), (), '', 0)
+        return [], {'channels': []}
+
+    engine = SimpleNamespace(search_resolved=search_resolved, writer_packet=lambda rows: ([], {'episodes': []}),
+                             facilities={}, db=None, resolve=None)
+    chat = FollowupChat(engine, Gen(), None, {'search_code_sha256': 'x'})
+    env(monkeypatch, 'quick_replies')
+    guide = VisitorGuide(chat)
+    normal_session, quick_session = {}, {}
+    normal = guide.ask('여민루가 뭐야?', normal_session, persona='아루')
+    quick = guide.ask('안녕', quick_session, persona='아루')
+    assert normal['mode'] == quick['mode'] == 'conversation'
+    assert set(normal) == set(quick)
+    assert set(normal_session) == set(quick_session) and set(normal_session['turns'][0]) == {'question', 'answer', 'citations', 'source_request'}
+    assert set(quick_session['turns'][0]) == {'question', 'answer', 'citations'}
+    missing = set(normal['retrieval_trace']) - set(quick['retrieval_trace'])
+    # Deliberately absent from a quick turn: everything that describes retrieval or the follow-up wire capture.
+    assert missing == QUICK_LACKS, sorted(missing)
+    assert set(quick['retrieval_trace']) - set(normal['retrieval_trace']) == {'quick_reply'}
+
+
+QUICK_LACKS = {'candidate_retrieval_request_sha256', 'candidate_seed_search_seconds', 'candidate_sha256', 'channels',
+               'graph_requested', 'history_questions', 'oral_episodes', 'packet_intervals', 'query', 'recent_dialogue_sha256',
+               'recent_dialogue_turns', 'request_question', 'source_request'}

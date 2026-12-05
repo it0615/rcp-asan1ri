@@ -60,13 +60,15 @@ def test_reply_texts_differ_by_persona_and_follow_brief():
     assert '실시간' in fv.quick_reply('realtime', '아루') or '지금 바뀌는' in fv.quick_reply('realtime', '아루')
 
 
-@pytest.mark.parametrize('text', ['다른 얘기도 해줘', '다른 이야기', '또 다른 거', '하나 더', '다른 건 없어?', '또 들려줘', '다른 옛날얘기 해줘',
-                                  '다른 얘기 없어?', '하나 더 해줘', '다른 거 해줘', '다른 이야기도 들려줘', '또 다른 얘기 해줘'])
+@pytest.mark.parametrize('text', ['다른 얘기도 해줘', '다른 이야기', '하나 더', '또 들려줘', '다른 옛날얘기 해줘',
+                                  '다른 얘기 없어?', '하나 더 해줘', '다른 이야기도 들려줘', '또 다른 얘기 해줘', '딴 얘기 해줘',
+                                  '한 번 더 해줘', '다른 이야기 해주세요', '또 해줘', '다른 얘기도 해줘요', '음 다른 얘기도 해줘 ㅋㅋ',
+                                  '그럼 하나 더', '또 얘기해줘', '다른 스토리 있어?'])
 def test_story_request(text):
     assert fv.is_story_request(text)
 
 
-@pytest.mark.parametrize('text', ['다른 얘기 말고 아까 그 길 얘기 계속해줘', '다른 곳 추천해줘', '이 얘기 누가 했어?', '다른 얘기도 해줘 향교 말고 약수터',
+@pytest.mark.parametrize('text', ['다른 얘기 말고 아까 그 길 얘기 계속해줘', '다른 곳 추천해줘', '이 얘기 누가 했어?', '다른 얘기도 해줘 향교 말고 약수터', '하나 더 물어볼게 향교는?', '다른 거 말고 향교',
                                   '더 자세히 알려줘', '', None, '얘기해줘', '다른 사람 얘기는 어때?'])
 def test_not_story_request(text):
     assert not fv.is_story_request(text)
@@ -220,3 +222,80 @@ def test_rule7_hard_cut_prefers_a_word_boundary():
     out = fv.shorten_quote(text)
     assert out.endswith('…') and text.startswith(out[:-1]) and not text[len(out) - 1:].startswith('어')
     assert len(out) <= 121 and out[:-1] == out[:-1].rstrip()
+
+
+@pytest.mark.parametrize('text', ['또 다른 거', '다른 건 없어?', '다른 거 해줘', '다른 거', '딴 거'])
+def test_bare_another_counts_only_in_story_context(text):
+    assert not fv.is_story_request(text)
+    assert fv.is_story_request(text, story_context=True)
+
+
+def test_story_context_from_previous_turns():
+    story = [{'question': '재밌는 얘기 해줘', 'answer': 'a', 'citations': [{'id': 'X'}]}]
+    place = [{'question': '카페 있어?', 'answer': 'a', 'citations': [{'id': 'Y'}]}]
+    assert fv.story_context(story)
+    assert not fv.story_context(place)
+    assert fv.story_context(place, lambda ident: 'audio')
+    assert not fv.story_context(place, lambda ident: 'public_catalog')
+    assert not fv.story_context([{'question': '옛날얘기', 'answer': 'a', 'citations': []}])
+    assert not fv.story_context([])
+
+
+@pytest.mark.parametrize('text', ['안녕하세용', '누구세요?', '너 누구야용', '뭐 물어보면 돼요?', '뭘 물어봐야 해?', '뭘 할 수 있는데?',
+                                  '음 안녕 ㅋㅋ', 'ㅋㅋ 너 누구야', '그럼 도와줘요', '아 너 AI야?', '지금 몇 시야 ㅎㅎ', '그러면 오늘 날씨 어때요'])
+def test_natural_variants(text):
+    assert fv.quick_kind(text) is not None
+
+
+@pytest.mark.parametrize('text', ['그 뒤는?', '그 후는?', '그 다음은?', '좀 더 얘기해 주세요', '더 설명해줘', '더 알려주세요', '음 계속 ㅋㅋ',
+                                  '자세히 알려주세요', '그럼 더 자세히'])
+def test_elaboration_variants(text):
+    assert fv.is_elaboration(text)
+
+
+@pytest.mark.parametrize('text', ['자세히 보면 뭐가 있어?', '하나 더 물어볼게 향교는?', '주말에 가도 돼?', '내일 가면 뭐 해?', '오늘 뭐 해?',
+                                  '계속 살았어?'])
+def test_additional_negatives_trigger_nothing(text):
+    for mid in (False, True):
+        assert fv.quick_kind(text, mid) is None
+    assert not fv.is_story_request(text, True) and not fv.is_elaboration(text)
+
+
+@pytest.mark.parametrize('text', ['이름이 뭐야?', '몇 시야?', '며칠이야?', '날짜 알려줘', '어떻게 이용하면 돼?', '뭐 하면 돼?', '가짜야?',
+                                  '사람이야?', '무슨 요일이야?', '사용법 알려줘'])
+def test_unanchored_forms_are_followups_mid_topic(text):
+    assert fv.quick_kind(text, mid_topic=True) is None
+    assert fv.quick_kind(text, mid_topic=False) is not None
+
+
+@pytest.mark.parametrize('text', ['안녕', '너 누구야', '너 AI야?', '오늘 날씨 어때?', '지금 몇 시야?', '오늘 며칠이야?', '뭐 물어보면 돼?',
+                                  '도와줘', '미세먼지 어때', '누구세요'])
+def test_anchored_forms_fire_mid_topic(text):
+    assert fv.quick_kind(text, mid_topic=True) is not None
+
+
+def test_rule6_quote_prefix_is_never_degenerate():
+    for text in ['1. ' + '가나다라 ' * 40, '1973. 12. 2. ' + '마을 회관 ' * 40, 'A는 ‘' + '나다라마 ' * 40]:
+        out = fv.shorten_quote(text)
+        assert text.startswith(out[:-1]) and out.endswith('…')
+        assert len(out) >= 40 and len(out) <= 121
+        assert out[:-1] == out[:-1].rstrip()
+
+
+def test_rule6_sentence_boundary_needs_forty_characters():
+    text = '짧은 문장이에요. ' + '길게 이어지는 설명이 계속돼요 ' * 8 + '끝났어요. 그리고 더 있어요 ' + '말 ' * 80
+    out = fv.shorten_quote(text)
+    assert out.startswith('짧은 문장이에요.') and len(out) > 40
+
+
+def test_rule7_lead_in_inside_a_quotation_is_kept():
+    text = "“방문객이 물은 '뭐야'에 대해, 라고 적혀 있어요.” 입니다."
+    assert fv.plain(text, 'answer') == text
+
+
+def test_rule8_line_breaks_survive():
+    text = '첫 줄이에요.\n둘째 줄이에요. 일부 설명은 원문 인용과 대조해 확인하기 어려워요.\n셋째 줄이에요.'
+    assert fv.plain(text, 'partial') == '첫 줄이에요.\n둘째 줄이에요. 더 자세한 내용은 기록에서 확인하지 못했어요.\n셋째 줄이에요.'
+    dropped = '첫 줄이에요.\n일부 설명은 원문 인용과 대조해 확인하기 어려워요. ‘뭐’에 관해서는 이 발췌에서 확인하기 어려워요.\n끝.'
+    out = fv.plain(dropped, 'partial')
+    assert out == '첫 줄이에요.\n뭐에 대해서는 제가 가진 기록에서 찾지 못했어요.\n끝.'

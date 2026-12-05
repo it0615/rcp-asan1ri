@@ -203,7 +203,7 @@ class VisitorReferences:
         topic = scope.topic if scope.constrained or scope.content == 'recollection' else resolved
         vec = self.engine.encoder.encode_query(topic)
         scene = self.recollection_scene(scope, turn['previous_turns'], vec, prior)
-        if turn.get('elaborate') and _enabled('elaborate_previous'):
+        if turn.get('elaborate_applied') and _enabled('elaborate_previous'):
             # A bare "tell me more" stays inside the scene the previous answer cited.
             pinned = first_visit.cited_scene(turn['previous_turns'][-1], self.scenes)
             if pinned and scope.allows('project_interview' if scenes.SCENES[pinned-1].oral else 'village_book'):
@@ -216,7 +216,7 @@ class VisitorReferences:
             kwargs = {**kwargs, 'history': (), 'context': False, 'limit': min(100, wanted + 24)}
         rows, trace = self.engine.search_resolved(original, topic, **kwargs)
         if prior_ids:
-            rows, dropped = first_visit.drop_prior(rows, prior_ids, wanted)
+            dropped = first_visit.drop_prior(rows, prior_ids, wanted)
             turn.setdefault('story_excluded', {})['dropped_rows'] = dropped
         if not scope.constrained and original != resolved:
             vec = vec + self.engine.encoder.encode_query(original)
@@ -637,16 +637,35 @@ class VisitorWriter:
             allowed = {ref for ref in allowed if anchor_spans.get(ref, True)}
 
         story_prior = turn.get('story_prior_ids') if _enabled('story_variety') else None
-        if story_prior:
-            # Evidence told earlier in this session is not offered again; an oral scene goes as a whole.
-            gone = {n for n, origin in turn['span_origins'].items() if origin[0] in story_prior}
-            for number, ids in enumerate(turn['scene_ids']):
-                if ids & story_prior:
-                    gone.update(turn['scene_refs'][number])
+        more_prior = (turn.get('elaborate_prior_ids')
+                      if turn.get('elaborate_applied') and _enabled('elaborate_previous') else None)
+        prior_ids = story_prior or more_prior
+        if prior_ids:
+            told = {n for n, origin in turn['span_origins'].items() if origin[0] in prior_ids}
+            gone = set(told)
+            if story_prior:
+                # A told oral scene goes as a whole.
+                for number, ids in enumerate(turn['scene_ids']):
+                    if ids & prior_ids:
+                        gone.update(turn['scene_refs'][number])
             removed = allowed & gone
-            allowed -= gone
+            if story_prior and use & gone:
+                # The chosen scene is the one already told: fall back to the regular packet minus what was told.
+                regular = {ref for ref in range(1, limit+1) if scope.allows(families[ref])}
+                if 'narrator_refs' in turn:
+                    regular &= turn['narrator_refs']
+                if selected_photos:
+                    regular = {ref for ref in regular if families[ref]!='photo' or ref in selected_photos}
+                if anchor_spans:
+                    regular = {ref for ref in regular if anchor_spans.get(ref, True)}
+                allowed |= regular
+            if more_prior and use and not (use - gone):
+                # Everything in the pinned scene was already cited: nothing more to say from it.
+                allowed = set()
+            else:
+                allowed -= gone
             use -= gone
-            excluded = turn.setdefault('story_excluded', {})
+            excluded = turn.setdefault('story_excluded' if story_prior else 'elaborate_excluded', {})
             excluded['writer_refs'] = sorted(removed)
             excluded['writer_ids'] = sorted({turn['span_origins'][n][0] for n in removed})
             if not use:
@@ -661,13 +680,13 @@ class VisitorWriter:
                 if group['metadata']['use'] in archive._LABELS:
                     quotable.update(span['ref'] for span in spans)
 
-        if story_prior and not quotable:
-            turn.setdefault('story_excluded', {})['exhausted'] = True
+        if prior_ids and not quotable:
+            turn.setdefault('story_excluded' if story_prior else 'elaborate_excluded', {})['exhausted'] = True
             turn['writer_refs'] = []
             return json.dumps({'action':'uncertain','claims':[],'missing':'','clarification':''}), 'stop'
 
         episodes = data['oral_episodes']
-        if scope.constrained or use or 'narrator_refs' in turn or story_prior:
+        if scope.constrained or use or 'narrator_refs' in turn or prior_ids:
             # Episode descriptions carry their own source text and reference numbers.
             # Preserve only those whose parts were also admitted to this turn.
             episodes = [episode for episode in episodes
@@ -788,7 +807,7 @@ class VisitorGuide:
         The result has the shape of a normal conversation turn and is stored in the session the same way.
         """
         try:
-            kind = first_visit.quick_kind(question)
+            kind = first_visit.quick_kind(question, mid_topic=bool(previous and previous[-1].get('citations')))
             if kind is None or not isinstance(graph, bool):
                 return None
             answer = first_visit.quick_reply(kind, name)
@@ -802,6 +821,18 @@ class VisitorGuide:
                                     'rejected_out_of_packet_claims': 0, 'presentation': {'request': 'text', 'map': 'none', 'photo': 0},
                                     'followup_run': {'generator_calls': [], 'raw_trace_saved': False},
                                     'elapsed_seconds': 0.0}}
+
+    def _story_context(self, previous):
+        """Did the last cited answer tell a story (a story request, a story word in the question, or oral evidence)?"""
+        engine = getattr(self.retriever, 'engine', None)
+        metadata = getattr(engine, 'metadata', None) or getattr(getattr(engine, 'engine', None), 'metadata', None)
+
+        def kind_of(ident):
+            try:
+                return metadata.get(ident, (None,))[0]
+            except Exception:
+                return None
+        return first_visit.story_context(previous, kind_of)
 
     @contextmanager
     def _forced_resolve(self, forced, previous):
@@ -818,6 +849,7 @@ class VisitorGuide:
 
         def resolve(question, turns):
             if turns and turns[-1] is last:
+                CURRENT.get()['elaborate_applied'] = True
                 return forced['query'], [last], True, ''
             return original(question, turns)
 
@@ -838,7 +870,7 @@ class VisitorGuide:
                 return quick
         turn = {'media': [], 'history': history, 'previous_turns': previous, 'planner': self.guide.generator.backend.backend,
                 'switches': on}
-        if 'story_variety' in on and previous and first_visit.is_story_request(question):
+        if 'story_variety' in on and previous and first_visit.is_story_request(question, self._story_context(previous)):
             prior = first_visit.cited_ids(previous)
             if prior:
                 turn['story_prior_ids'] = prior
@@ -846,6 +878,8 @@ class VisitorGuide:
         forced = first_visit.elaboration_target(question, previous) if 'elaborate_previous' in on else None
         if forced:
             turn['elaborate'] = forced
+            turn['elaborate_prior_ids'] = first_visit.cited_ids(previous[-1:])
+            turn['elaborate_excluded'] = {'prior_ids': sorted(turn['elaborate_prior_ids'])}
         token=CURRENT.set(turn)
         try:
             if 'graph_off' in on:
@@ -875,15 +909,23 @@ class VisitorGuide:
             result['retrieval_trace']['rejected_out_of_packet_claims'] = turn.get('rejected_claims', 0)
             if session and session.get('turns') and result['mode'] != 'unavailable':
                 session['turns'][-1]['source_request'] = scope
-            if 'elaborate' in turn:
+            if turn.get('elaborate_applied'):
                 result['retrieval_trace']['elaborate_previous'] = {**turn['elaborate'], 'planner_skipped': True}
+                result['retrieval_trace']['elaborate_excluded'] = turn['elaborate_excluded']
             if 'story_excluded' in turn:
                 result['retrieval_trace']['story_excluded'] = turn['story_excluded']
             display_answer(result,turn,session)
-            if turn.get('story_excluded', {}).get('exhausted') and result['mode'] != 'unavailable':
-                result.update(answer=first_visit.no_new_story(name), mode='uncertain', items=[])
-                if session and session.get('turns'):
-                    session['turns'][-1]['answer'] = result['answer']
+            if result['mode'] != 'unavailable':
+                spent = None
+                if turn.get('story_excluded', {}).get('exhausted'):
+                    spent = first_visit.no_new_story(name)
+                elif turn.get('elaborate_applied') and turn['elaborate_excluded'].get('exhausted'):
+                    spent = first_visit.no_more_detail(name)
+                if spent:
+                    # Nothing new is left: say so (mode uncertain, as for any unanswered question) rather than repeat.
+                    result.update(answer=spent, mode='uncertain', items=[])
+                    if session and session.get('turns'):
+                        session['turns'][-1]['answer'] = result['answer']
             if 'plain_wording' in on:
                 shown = first_visit.plain(result['answer'], result['mode'], name)
                 if shown != result['answer']:

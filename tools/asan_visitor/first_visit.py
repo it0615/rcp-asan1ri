@@ -29,119 +29,190 @@ def normalise(text):
     return ' '.join(text.split())
 
 
+_HEAD_FILLER = re.compile(r'^(?:(?:음+|아+|오+|어+|와+|그럼|그러면|근데|그런데|자|저기|혹시|야|[ㅋㅎ]+)(?:[\s,.~!?…]+|$))+')
+_TAIL_FILLER = re.compile(r'(?:[\s,.~!?…]+(?:음+|아+|오+|[ㅋㅎ]+))+$')
+
+
 def key(text):
-    """Matching form: normalised, lower case, no spaces or inner punctuation, vocative removed."""
+    """Matching form: normalised, fillers and laughter at the edges removed, lower case, no spaces or inner
+    punctuation, persona vocative removed."""
     base = normalise(text)
     if not base or len(base) > MAX_UTTERANCE:
         return ''
+    base = _TAIL_FILLER.sub('', _HEAD_FILLER.sub('', base))
     base = _INNER.sub('', ''.join(base.split()).lower())
     base = _VOCATIVE_HEAD.sub('', base)
     return _VOCATIVE_TAIL.sub('', base)
+
+
+def _forms(k):
+    """The key and its polite/cute variants (-요/-용/-욤/-염)."""
+    yield k
+    if k[-1:] in '용욤염':
+        yield k[:-1] + '요'
+    if k[-1:] in '요용욤염':
+        yield k[:-1]
 
 
 def _rx(*parts):
     return re.compile('(?:' + '|'.join(parts) + ')')
 
 
+def _fits(pattern, text):
+    k = key(text)
+    return bool(k) and any(pattern.fullmatch(f) for f in _forms(k))
+
+
 _GREET = (r'(?:안녕(?:하세요|하셔요|하세여|하십니까|하시죠|하신가요)?|안뇽(?:하세요)?|안냥|하이|헬로우?|ㅎㅇ|hi|hello|hey|'
-          r'반가워(?:요)?|반갑습니다|만나서반가워(?:요)?|만나서반갑습니다|처음뵙겠습니다|좋은아침|굿모닝)')
+          r'반가워(?:요)?|반갑습니다|반가워용|만나서반가워(?:요)?|만나서반갑습니다|처음뵙겠습니다|좋은아침|굿모닝)')
 GREETING = re.compile(_GREET + '(?:' + _GREET + ')?')
 
-_SUBJ = r'(?:너|넌|너는|너도|니가|네가|당신|당신은|당신도)'
-_COP = r'(?:이?야|이니|이냐|이에요|예요|입니까|인가요|이세요|맞아|맞나요|맞니|인거야|인가|이죠|지)'
+_SUBJ = r'(?:너|넌|너는|너도|니가|네가|네|당신|당신은|당신도)'
+_COP = r'(?:이?야|이니|이냐|이에요|예요|입니까|인가요|이세요|맞아|맞나요|맞니|인거야|인가|이죠|지|맞죠)'
 _THING = r'(?:ai|에이아이|인공지능|사람|로봇|챗봇|봇|기계|컴퓨터|진짜사람|가짜)'
-IDENTITY = _rx(
-    _SUBJ + r'(?:는|도)?(?:누구(?:야|니|냐|예요|에요|세요|입니까|인가요|임|신가요|죠)|뭐(?:야|니|냐|예요|에요|세요|입니까|인가요|임|죠)|'
-    r'뭐하는(?:애|앱|거|것|사람|분|프로그램|서비스)(?:야|니|냐|예요|에요|세요|입니까|인가요|임|죠)?)',
+_WHO = r'(?:누구(?:야|니|냐|예요|에요|세요|입니까|인가요|임|신가요|죠|신데요)|뭐(?:야|니|냐|예요|에요|세요|입니까|인가요|임|죠))'
+# Forms with an explicit self anchor fire at any point; the others only at the start of a conversation.
+IDENTITY_ANCHORED = _rx(
+    _SUBJ + r'(?:는|도)?' + _WHO,
+    _SUBJ + r'(?:는|도)?뭐하는(?:애|앱|거|것|사람|분|프로그램|서비스)(?:야|니|냐|예요|에요|세요|입니까|인가요|임|죠)?',
     r'(?:누구|뭐)(?:야|냐|니)(?:너|넌)',
     r'누구(?:세요|십니까|신가요|시죠|신데요)',
-    r'(?:' + _SUBJ + r'(?:는|도)?)?' + _THING + _COP,
-    _SUBJ + r'(?:는|도)?' + _THING,
-    r'이름(?:이)?뭐(?:야|예요|에요|니|죠|냐)|이름알려줘|이름이뭔데',
-    r'자기소개(?:좀)?(?:해줘|해봐|해주세요|부탁해|해줄래)?|너소개(?:좀)?(?:해줘|해봐|해주세요)',
+    _SUBJ + r'(?:는|도)?' + _THING + _COP + '?',
+    _SUBJ + r'(?:의)?이름(?:이)?(?:뭐(?:야|예요|에요|니|죠|냐)|뭔데|뭐죠)',
+    r'자기소개(?:좀)?(?:해줘|해봐|해주세요|부탁해|해줄래|해주실래요|해주세요)?',
+    r'너소개(?:좀)?(?:해줘|해봐|해주세요)',
 )
+IDENTITY_LOOSE = _rx(
+    _THING + _COP,
+    r'이름(?:이)?(?:뭐(?:야|예요|에요|니|죠|냐)|뭔데|뭐죠)|이름알려줘',
+)
+
 _ASK = (r'(?:뭐|뭘|무엇을?|무슨(?:것|질문|얘기|이야기|말)을?|어떤(?:것|질문|얘기|이야기|말)을?)(?:를|을|좀)?')
-HELP = _rx(
+_OK = r'(?:돼|돼요|되나요|되니|될까요?|됩니까|되죠|되는데|되는거야|좋아|좋을까요?|좋아요|있어|있나요|있죠)'
+HELP_ANCHORED = _rx(
     r'(?:그럼|그러면|이제|우선|그래서)?' + _ASK +
-    r'(?:물어보면|물어봐도|물어봐야|물어보지|물어볼까|물어볼수있(?:어|나요|어요|을까|죠)|질문하면|질문해도|'
-    r'질문할수있(?:어|나요|어요|을까|죠)|묻으면|말하면|얘기하면|이야기하면)'
-    r'(?:돼|돼요|되나요|되니|될까요?|됩니까|되죠|되는데|되는거야|좋아|좋을까요?|좋아요|있어|있나요|있죠)?',
-    r'(?:그럼|그러면|이제)?(?:뭐|뭘|무엇을?)(?:좀)?(?:할수있(?:어|나요|어요|니|죠)|해줄수있(?:어|나요|어요|니|죠)|'
-    r'알려줄수있(?:어|나요|어요|니|죠)|알고있(?:어|나요|어요|니|죠)|알아|알아요)',
+    r'(?:물어보면|물어봐도|물어보지|물어볼까|물어볼수있(?:어|나요|어요|을까|죠|는데)|질문하면|질문해도|'
+    r'질문할수있(?:어|나요|어요|을까|죠|는데)|묻으면|말하면|얘기하면|이야기하면|'
+    r'물어봐야(?:해|돼|해요|돼요|하나요|하죠|되나요|합니까)|질문해야(?:해|돼|해요|돼요|하나요|하죠|되나요|합니까))' + _OK + '?',
+    r'(?:그럼|그러면|이제)?(?:뭐|뭘|무엇을?)(?:좀)?(?:할수있(?:어|나요|어요|니|죠|는데)|해줄수있(?:어|나요|어요|니|죠|는데)|'
+    r'알려줄수있(?:어|나요|어요|니|죠|는데))',
+    _SUBJ + r'(?:는|도)?' + _ASK + r'(?:할수있|해줄수있|알려줄수있|알고있)(?:어|나요|어요|니|죠|는데)',
+    r'(?:좀)?도와(?:줘|줘요|주세요|주십시오|줄래|줄래요|줄수있어|주실래요)|도움(?:이필요해|이필요해요)|헬프|help',
+    r'(?:뭐|뭘)도와줄수있(?:어|나요|어요)',
+)
+HELP_LOOSE = _rx(
+    r'(?:그럼|그러면|이제)?(?:뭐|뭘|무엇을?)(?:좀)?(?:알고있(?:어|나요|어요|니|죠)|알아|알아요)',
     r'어떻게(?:쓰는|사용하는|이용하는|쓰면|사용하면|이용하면|써야)(?:거|건지|것|지|건데)?'
     r'(?:야|예요|에요|인가요|죠|돼|되나요|해|돼요)?',
     r'(?:사용법|쓰는법|이용방법|사용방법)(?:좀)?(?:알려줘|알려주세요)?',
-    r'(?:좀)?도와(?:줘|줘요|주세요|줄래|줄수있어|주실래요)|도움(?:이필요해|이필요해요)|헬프|help',
-    r'(?:뭐|뭘)(?:도와줄수있(?:어|나요|어요)|하면돼|해야돼|해야되나요|하면되나요)',
+    r'(?:뭐|뭘)(?:하면돼|해야돼|해야되나요|하면되나요|하면돼요|해야해|해야하나요)',
     r'어떻게시작(?:해|하면돼|하면되나요|하는거야)',
 )
 
 _WPREFIX = (r'(?:오늘|내일|지금|현재|요즘|이번주말|주말|오늘밤|오늘저녁|오늘아침)?(?:은|는|의|도)?'
             r'(?:거기|여기|아산1리|아산|영인면|영인산)?(?:은|는|의|도|에|에서)?')
-_WTOPIC = r'(?:날씨|기온|온도|미세먼지|초미세먼지|황사|일기예보|강수확률|강수량|체감온도)'
+_WTOPIC = r'(?:날씨|기온|미세먼지|초미세먼지|황사|일기예보|강수확률)'
 _WEND = (r'(?:어때|어때요|어떻게돼|어떻게되나요|어떤가요|어떠니|어떠냐|어떤지|어떤지알려줘|알려줘|알려줘요|알려주세요|'
          r'궁금해|궁금해요|좋아|좋아요|좋나요|맑아|맑나요|흐려|흐리나요|추워|추워요|더워|더워요|덥니|춥니|몇도야|몇도예요|'
          r'몇도인가요|몇도|얼마야|심해|심해요|나빠|나빠요|좋은가요|어떤가)')
-REALTIME = _rx(
+_TIME_END = r'(?:야|예요|에요|니|인가요|지|입니까|죠|쯤)?'
+_DATE_WORD = r'(?:며칠|몇일|몇월며칠|몇월몇일|무슨요일|날짜|몇월)'
+_DATE_END = r'(?:이야|야|예요|에요|이에요|니|인가요|인지|지|입니까|죠|알려줘|좀알려줘|알려주세요)?'
+REALTIME_ANCHORED = _rx(
     _WPREFIX + _WTOPIC + r'(?:은|는|이|가|도)?' + _WEND + '?',
     _WPREFIX + r'(?:비|눈)(?:가|이)?(?:와|와요|오나요|올까|올까요|오니|오냐|옴|오는지알려줘|내려|내려요|내리나요|올것같아|올것같아요)',
-    r'(?:지금|현재)?(?:이)?몇시(?:야|예요|에요|니|인가요|지|입니까|죠|쯤)?',
+    r'(?:지금|현재)(?:이)?몇시' + _TIME_END,
     r'(?:지금|현재)(?:시간|시각)(?:이)?(?:몇시야|몇시|알려줘|뭐야|얼마야)?',
-    r'(?:오늘|지금|오늘은|오늘이|오늘의)?(?:이)?(?:며칠|몇일|몇월며칠|몇월몇일|무슨요일|날짜|몇월)'
-    r'(?:이야|야|예요|에요|이에요|니|인가요|인지|지|입니까|죠|알려줘|좀알려줘|알려주세요)?',
+    r'(?:오늘|지금|오늘은|오늘이|오늘의|현재)(?:이)?' + _DATE_WORD + _DATE_END,
+    r'오늘날짜(?:알려줘)?',
+)
+REALTIME_LOOSE = _rx(
+    r'(?:이)?몇시' + _TIME_END,
+    r'(?:이)?' + _DATE_WORD + _DATE_END,
+    _WPREFIX + r'(?:온도|체감온도|강수량)(?:는|가|이)?' + _WEND + '?',
 )
 
-_STORY = r'(?:얘기|이야기|옛날얘기|옛날이야기|옛이야기|옛얘기|스토리|썰|일화|사연|경험담|거|것|건|걸)'
-_DO = (r'(?:해줘|해줘요|해주세요|해봐|해봐요|해줄래|해줄래요|해줄수있어|들려줘|들려줘요|들려주세요|들려줄래|들려줄래요|'
-       r'들려줄수있어|알려줘|알려줘요|알려주세요|말해줘|말해줘요|말해주세요|보여줘|없어|없나요|없을까|있어|있나요|있을까)')
-STORY_REQUEST = _rx(
-    r'(?:그럼|그러면|음|아|그리고)?(?:또)?(?:다른|새로운)' + _STORY + r'(?:도|는|를|을|가|좀)?(?:좀)?(?:더)?' + _DO + '?',
-    r'(?:그럼|그러면|음|아|그리고)?(?:또)?하나(?:더|만더)' + r'(?:해줘|들려줘|말해줘|알려줘|해주세요|들려주세요|없어|있어|해줘요)?',
-    r'(?:그럼|그러면|음|아|그리고)?또' + _STORY + r'?(?:를|도)?(?:들려줘|해줘|말해줘|알려줘|들려주세요|해주세요|들려줄래|해줄래|'
+_STORY_F = r'(?:얘기|이야기|옛날얘기|옛날이야기|옛이야기|옛얘기|스토리|썰|일화|사연|경험담)'
+_STORY_A = r'(?:거|것|건|걸)'
+_DO = (r'(?:해줘|해줘요|해주세요|해주실래요|해봐|해봐요|해줄래|해줄래요|해줄수있어|들려줘|들려줘요|들려주세요|들려주실래요|들려줄래|'
+       r'들려줄래요|들려줄수있어|알려줘|알려줘요|알려주세요|말해줘|말해줘요|말해주세요|보여줘|없어|없나요|없을까|있어|있나요|있을까)')
+_LEAD = r'(?:그럼|그러면|음|아|그리고|근데)?'
+STORY_FIRM = _rx(
+    _LEAD + r'(?:또)?(?:다른|딴|새로운)' + _STORY_F + r'(?:도|는|를|을|가|좀)?(?:좀)?(?:더)?' + _DO + '?',
+    _LEAD + r'(?:또)?(?:하나|한번)(?:더|만더)(?:해줘|해줘요|들려줘|들려줘요|말해줘|알려줘|해주세요|들려주세요|해봐)?',
+    _LEAD + r'또' + _STORY_F + r'?(?:를|도)?(?:들려줘|해줘|말해줘|알려줘|들려주세요|해주세요|들려줄래|해줄래|들려줘요|해줘요|'
     r'얘기해줘|이야기해줘|얘기해주세요|이야기해주세요)',
-    r'(?:또)?(?:다른)?(?:얘기|이야기)(?:를|도)?(?:하나|한번)더(?:해줘|들려줘|해주세요|들려주세요)?',
+    r'(?:또)?(?:다른)?' + _STORY_F + r'(?:를|도)?(?:하나|한번)더(?:해줘|들려줘|해주세요|들려주세요)?',
+)
+# "다른 거 / 다른 건" alone: another story only when the last cited answer was a story.
+STORY_AMBIGUOUS = _rx(
+    _LEAD + r'(?:또)?(?:다른|딴)' + _STORY_A + r'(?:도|는|를|은|좀)?(?:좀)?(?:더)?' + _DO + '?',
 )
 
 ELABORATION = _rx(
     r'(?:좀|조금|더|좀더)?자세(?:히|하게)(?:좀)?(?:더)?(?:알려줘|알려줘요|알려주세요|말해줘|말해줘요|말해주세요|설명해줘|'
-    r'설명해주세요|얘기해줘|이야기해줘|들려줘|들려주세요|해줘|해주세요|알려줄래|말해봐)?',
+    r'설명해줘요|설명해주세요|얘기해줘|얘기해줘요|이야기해줘|들려줘|들려줘요|들려주세요|해줘|해주세요|알려줄래|알려줄래요|말해봐)?',
     r'(?:좀|조금)?더(?:알려줘|말해줘|얘기해줘|이야기해줘|설명해줘|들려줘|알려주세요|말해주세요|얘기해주세요|'
-    r'이야기해주세요|설명해주세요|들려주세요|얘기해봐|말해봐|알려줄래|들려줄래)',
-    r'좀더(?:알려줘|말해줘|얘기해줘|이야기해줘|설명해줘|들려줘|알려주세요)',
+    r'이야기해주세요|설명해주세요|들려주세요|얘기해봐|말해봐|알려줄래|들려줄래|알려줘요|말해줘요|얘기해줘요|설명해줘요|들려줘요)',
+    r'좀더(?:알려줘|말해줘|얘기해줘|이야기해줘|설명해줘|들려줘|알려주세요|말해주세요|얘기해주세요|설명해주세요)',
     r'그래서(?:요)?',
-    r'그(?:다음|뒤|후|이후)(?:은|엔|에는|로는|에)?(?:요)?(?:어떻게됐어|어떻게됐나요|어떻게돼|뭐야|뭐)?',
-    r'계속(?:해줘|해|해주세요|말해줘|얘기해줘|이어서해줘)?',
+    r'그(?:다음|뒤|후|이후)(?:은|는|엔|에는|로는|에)?(?:요)?(?:어떻게됐어|어떻게됐나요|어떻게돼|뭐야|뭐)?',
+    r'계속(?:해줘|해|해주세요|말해줘|얘기해줘|이어서해줘|해줘요)?',
     r'이어서(?:해줘|말해줘|얘기해줘|해주세요)?',
 )
 
-
-def _whole(pattern, text):
-    k = key(text)
-    return bool(k) and pattern.fullmatch(k) is not None
+_STORY_WORDS = re.compile(r'얘기|이야기|옛날|옛이야기|썰|일화|사연|경험담|스토리')
 
 
-def is_story_request(question):
+def is_story_request(question, story_context=False):
+    """Another story. A bare 'another one' counts only when the last cited answer was a story."""
     try:
-        return _whole(STORY_REQUEST, question)
+        if _fits(STORY_FIRM, question):
+            return True
+        return bool(story_context) and _fits(STORY_AMBIGUOUS, question)
     except Exception:
         return False
 
 
 def is_elaboration(question):
     try:
-        return _whole(ELABORATION, question)
+        return _fits(ELABORATION, question)
     except Exception:
         return False
 
 
-def quick_kind(question):
-    """greeting | identity | help | realtime, or None when the utterance is anything more than the move."""
+def story_context(previous, kind_of=None):
+    """True when the latest turn that cited anything told a story."""
+    try:
+        for turn in reversed(previous or ()):
+            ids = [a.get('id') for a in (turn.get('citations') or []) if isinstance(a, dict)]
+            if not ids:
+                continue
+            question = turn.get('question') or ''
+            if is_story_request(question, True) or _STORY_WORDS.search(question):
+                return True
+            return bool(kind_of) and any(kind_of(i) == 'audio' for i in ids if i)
+    except Exception:
+        pass
+    return False
+
+
+def quick_kind(question, mid_topic=False):
+    """greeting | identity | help | realtime, or None when the utterance is anything more than the move.
+
+    mid_topic is True when the previous turn cited records: forms without an explicit self or now anchor
+    ("이름이 뭐야?", "몇 시야?", "뭐 하면 돼?") are then follow-ups, not conversation moves.
+    """
     try:
         k = key(question)
         if not k:
             return None
-        for kind, pattern in (('greeting', GREETING), ('identity', IDENTITY), ('help', HELP), ('realtime', REALTIME)):
-            if pattern.fullmatch(k):
+        table = [('greeting', GREETING), ('identity', IDENTITY_ANCHORED), ('help', HELP_ANCHORED),
+                 ('realtime', REALTIME_ANCHORED)]
+        if not mid_topic:
+            table += [('identity', IDENTITY_LOOSE), ('help', HELP_LOOSE), ('realtime', REALTIME_LOOSE)]
+        for kind, pattern in table:
+            if any(pattern.fullmatch(f) for f in _forms(k)):
                 return kind
         return None
     except Exception:
@@ -193,6 +264,16 @@ def quick_reply(kind, persona):
     if kind == 'greeting':
         return _INTRO[name] + ' ' + _OFFER[name]
     return {'identity': _IDENTITY, 'help': _HELP, 'realtime': _REALTIME}[kind][name]
+
+
+_NO_MORE = {
+    '아루': '이 부분은 제가 가진 기록에 더 자세한 내용이 없어요. 대신 ‘가볼 만한 곳 추천해줘’나 ‘여민루가 뭐야?’ 같은 질문은 답해 드릴 수 있어요.',
+    '다온': '이 이야기는 제가 가진 기록에 더 자세한 내용이 없어요. 대신 ‘다른 얘기도 해줘’나 ‘어르신들은 무슨 얘기 하셔?’ 같은 질문은 답해 드릴 수 있어요.',
+}
+
+
+def no_more_detail(persona):
+    return _NO_MORE[_persona(persona)]
 
 
 def no_new_story(persona):
@@ -251,10 +332,11 @@ def row_id(row):
 
 
 def drop_prior(rows, prior_ids, limit):
-    """Rows whose evidence was not cited earlier (first `limit` of them), and the ids that were dropped."""
-    kept = [row for row in rows if row_id(row) not in prior_ids]
+    """Remove (in place, so a RankedSources keeps its type, windows and supplement) the rows whose evidence
+    was cited earlier and cut the list back to `limit`. Returns the ids that were dropped."""
     dropped = sorted({row_id(row) for row in rows} & set(prior_ids))
-    return kept[:limit], dropped
+    rows[:] = [row for row in rows if row_id(row) not in prior_ids][:limit]
+    return dropped
 
 
 # --- plain wording ---------------------------------------------------------------------------
@@ -273,21 +355,28 @@ def _balanced(prefix):
     return prefix.rstrip()
 
 
+MIN_FRAME_QUOTE = 40
+
+
 def shorten_quote(text, limit=MAX_FRAME_QUOTE):
-    """A prefix of text: whole leading sentences within limit, else a hard cut, then an ellipsis."""
+    """A prefix of text: whole leading sentences ending between 40 and 120 characters, else a cut at the last
+    space before the limit (else at the limit), then an ellipsis."""
     if len(text) <= limit:
         return text
     end = 0
     for match in _SENTENCE_END.finditer(text):
         if match.end() > limit:
             break
-        end = match.end()
+        if match.end() >= MIN_FRAME_QUOTE:
+            end = match.end()
     if end:
         prefix = text[:end]
     else:
         cut = text[:limit]
         space = cut.rfind(' ')
-        prefix = _balanced(cut[:space] if space >= limit // 2 else cut)
+        prefix = (cut[:space] if space > 0 else cut).rstrip()
+        balanced = _balanced(prefix)
+        prefix = balanced if len(balanced) >= MIN_FRAME_QUOTE else prefix
     return prefix.rstrip() + '…'
 
 
@@ -300,7 +389,7 @@ def _frames(text):
     return _FRAME.sub(cut, text)
 
 
-_LEAD = re.compile(r"""(^|(?<=[.!?。]) )방문객이 물은 (?:'[^']*'|‘[^’]*’|“[^”]*”|"[^"]*")에 대해,\s*""")
+_LEAD_IN = re.compile(r"""(^|(?<=[.!?。]) )방문객이 물은 (?:'[^']*'|‘[^’]*’|\d+|"[^"]*")에 대해,[ \t]*""")
 _QUOTED = re.compile(r'“[^”]*”')
 _LIMITS = re.compile(
     r'(?P<k1>‘(?P<x>[^’‘]*)’에 관해서는 이 발췌에서 확인하기 어려워요\.)'
@@ -313,14 +402,15 @@ _K4 = '그건 제가 가진 기록에서 찾지 못했어요.'
 
 
 def _plain(answer, mode, persona):
-    text = _LEAD.sub(r'\1', _frames(answer))
+    text = _frames(answer)
     held = []
 
     def hide(match):
         held.append(match.group(0))
         return '%d' % (len(held) - 1)
 
-    text = _QUOTED.sub(hide, text)
+    # Quotations are masked first: nothing inside them is edited, and a lead-in is only a lead-in outside one.
+    text = _LEAD_IN.sub(r'\1', _QUOTED.sub(hide, text))
     found = []
     for m in _LIMITS.finditer(text):
         if m['k1']:
@@ -333,41 +423,37 @@ def _plain(answer, mode, persona):
             found.append((m, 4, _K4))
     if found:
         kinds = {kind for _, kind, _ in found}
-        pieces, keep, seen_three = [], [], False
-        cursor = 0
-        gaps = []
-        for m, _, _ in found:
-            gaps.append(text[cursor:m.start()].strip())
-            cursor = m.end()
-        gaps.append(text[cursor:].strip())
-        contentless = not any(gaps)
-        kept_main = False
-        chosen = []
-        for (m, kind, replacement) in found:
+        contentless = not ''.join(_LIMITS.sub('', text).split())
+        chosen, kept_main, seen_three = [], False, False
+        for _, kind, replacement in found:
             if kind == 3:
-                if contentless or seen_three:
-                    chosen.append(None)
-                else:
-                    seen_three = True
-                    chosen.append(replacement)
+                keep = not contentless and not seen_three
+                seen_three = seen_three or keep
             elif kind == 2 and 1 in kinds:
-                chosen.append(None)
-            elif kept_main:
-                chosen.append(None)
+                keep = False
             else:
-                kept_main = True
-                chosen.append(replacement)
-        for index, gap in enumerate(gaps):
-            if gap:
-                pieces.append(gap)
-            if index < len(chosen) and chosen[index]:
-                pieces.append(chosen[index])
+                keep = not kept_main
+                kept_main = kept_main or keep
+            chosen.append(replacement if keep else None)
         if contentless:
+            pieces = [r for r in chosen if r]
             if not kept_main:
                 pieces.append(_K4)
             if mode == 'uncertain':
                 pieces.append(_SUGGEST[_persona(persona)])
-        text = ' '.join(pieces)
+            text = ' '.join(pieces)
+        else:
+            out, cursor = [], 0
+            for (m, _, _), replacement in zip(found, chosen):
+                out.append(text[cursor:m.start()])
+                cursor = m.end()
+                if replacement:
+                    out.append(replacement)
+                else:
+                    while cursor < len(text) and text[cursor] in ' \t':
+                        cursor += 1
+            out.append(text[cursor:])
+            text = ''.join(out).rstrip(' \t') if cursor >= len(text) else ''.join(out)
     return re.sub('(\\d+)', lambda m: held[int(m.group(1))], text)
 
 
