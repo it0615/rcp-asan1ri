@@ -16,8 +16,10 @@ BARE_LOT = re.compile(r'(?<=[리동가])\d{1,4}(?:-\d{1,4})?(?!\d)')
 RECORD_KINDS = ('public_catalog', 'web', 'web_capture')
 MAX_OCCURRENCES = 12
 # Counting, time and school units: a number followed by one of these is not a lot number.
-UNITS = ('학년', '반', '년', '월', '일', '시', '분', '명', '개', '세', '살', '호선', '층',
-         '번째', '차', '회', '등', '위', '대', '권', '쪽', '페이지')
+UNIT_TAIL = re.compile(
+    r' ?(?:페이지|학년|호선|번째|가구|반|년|월|일|시|분|명|개|세|살|층|차|회(?!전)|권|쪽|대)'
+    r'(?=$|[\s?.,!]|이|가|은|는|을|를|에|만|씩|쯤|간|때|전|후|정도|동안)')
+# '의' and '도' are not tails: '명의' (in the name of) and '년도' (fiscal year) follow real lots too.
 
 
 def anchors(question):
@@ -25,8 +27,9 @@ def anchors(question):
     found = []
     for match in LOT.finditer(question):
         before = question[:match.start()].rstrip()
-        after = question[match.end():].lstrip()
-        if after.startswith('번지') or (before.endswith(tuple(PLACE_BEFORE)) and not after.startswith(UNITS)):
+        after = question[match.end():]
+        lstripped = after.lstrip()
+        if lstripped.startswith('번지') or (before.endswith(tuple(PLACE_BEFORE)) and not UNIT_TAIL.match(after)):
             found.append(match.group())
     return list(dict.fromkeys(found))
 

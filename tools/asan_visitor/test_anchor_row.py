@@ -36,6 +36,19 @@ def test_anchors_reject_unit_suffix_but_keep_lot_markers():
     assert anchors('신화리 523-29에 뭐가 있나요?') == ['523-29']
 
 
+@pytest.mark.parametrize('tail', [' 일대는', ' 일원', ' 대지는', ' 대로변', ' 등은', ' 위치가', ' 회전교차로는 왜 올라갔나요?',
+                                  ' 차량정체', ' 차선', ' 개발', ' 시유지', ' 분할', ' 명의', ' 세대', ' 반대', ' 월세',
+                                  ' 년도', ' 살던 곳', '는', '에', '번지는요?', ' 번지'])
+def test_real_lot_tails_keep_anchor(tail):
+    assert anchors('영인면 신화리 523-29' + tail) == ['523-29']
+
+
+@pytest.mark.parametrize('text', ['우리 1-2학년 때', '아산리 3-4명이 갔다', '아산리 3-4 명', '우리 동 2-3년 전',
+                                  '우리 마을 동 3-4시간', '아산리 5-6가구'])
+def test_unit_tokens_reject_anchor(text):
+    assert anchors(text) == []
+
+
 def test_row_ends_at_bare_lot_after_place_suffix():
     real = ('영인면신화리523-29상시점멸신호로 위험온양5동용화2통용화동775GS자이아파트 입주 및 온양농협 대규모 점포 개점 시 '
             '차량 대폭증가예상(교통 체증)온양5동용화2통용화동1392GS자이아파트')
