@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches
+from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules
 from .book_review import BookReview
 from .writer_context import CONTEXT_NOTE, compact_context
 from tools.asan_ontology import chat as archive
@@ -177,6 +177,11 @@ class VisitorReferences:
             if scope.content == 'recollection' and scope.narrator != 'any' and scope.allows('project_interview'):
                 prior = self.prior_narrators(turn['previous_turns'])
                 turn['prior_narrators'] = prior
+                if switches.enabled('narrator_release'):
+                    scope, prior, released = scope_rules.release_narrator(scope, prior)
+                    if released:
+                        del turn['prior_narrators']
+                        turn['narrator_released'] = 'no_prior_speaker'
             choice = previous_quote.select(turn['planner'], original, turn['previous_turns'])
             if choice is not None:
                 turn['quote_choice'] = {'turn': choice['turn'], 'target': choice['target']}
@@ -612,6 +617,8 @@ class VisitorGuide:
             result['retrieval_trace']['switches'] = on
             scope = turn['scope'].describe()
             result['retrieval_trace']['source_request'] = scope
+            if 'narrator_released' in turn:
+                result['retrieval_trace']['narrator_released'] = turn['narrator_released']
             if 'document_intent' in turn:
                 result['retrieval_trace']['document_intent'] = turn['document_intent']
             if 'quote_choice' in turn:
