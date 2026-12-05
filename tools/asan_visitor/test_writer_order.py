@@ -23,7 +23,7 @@ def test_parts_become_neighbours_in_episode_order():
     assert refs(groups[0]) == [1, 4, 7, 11]
 
 
-def test_single_part_or_cross_group_is_untouched():
+def test_single_part_or_all_different_metadata_is_untouched():
     groups = [{'metadata': {'a': 1}, 'spans': spans(1, 2)}, {'metadata': {'a': 2}, 'spans': spans(3)}]
     assert adjacent(groups, [{'parts': [{'ref': 2}]}, {'parts': [{'ref': 3}, {'ref': 1}]}]) == groups
 
@@ -96,9 +96,34 @@ def test_cross_group_source_family_must_match():
     assert adjacent(groups, [{'parts': [{'ref': 2}, {'ref': 1}]}]) == groups
 
 
+def test_mixed_metadata_gathers_each_equal_subset_only():
+    q = {'metadata': {'role': 'interviewer'}, 'spans': spans(1)}
+    a = {'metadata': {'role': 'resident'}, 'spans': spans(2, 3)}
+    b = {'metadata': {'role': 'resident'}, 'spans': spans(4)}
+    out = adjacent([q, a, b], [{'parts': [{'ref': 4}, {'ref': 1}, {'ref': 2}]}])
+    assert [refs(g) for g in out] == [[1], [4, 2, 3]]
+
+
+def test_mixed_metadata_two_subsets_gathered_independently():
+    x = {'metadata': {'k': 1}, 'spans': spans(1, 5)}
+    y = {'metadata': {'k': 2}, 'spans': spans(2, 6)}
+    out = adjacent([x, y], [{'parts': [{'ref': 5}, {'ref': 6}, {'ref': 1}, {'ref': 2}]}])
+    assert [refs(g) for g in out] == [[5, 1], [6, 2]]
+
+
+def test_count_includes_merge_without_order_change():
+    groups = [{'metadata': {}, 'spans': spans(1)}, {'metadata': {}, 'spans': spans(2)}]
+    out, count = adjacent_with_count(groups, [{'parts': [{'ref': 1}, {'ref': 2}]}])
+    assert len(out) == 1 and count == 1
+
+
+def test_count_ignores_spans_that_only_shift():
+    groups = [{'metadata': {}, 'spans': spans(1, 2, 3, 4)}]
+    assert adjacent_with_count(groups, [{'parts': [{'ref': 4}, {'ref': 1}]}])[1] == 2
+
+
 def test_count_is_number_of_spans_that_changed_position():
     groups = [{'metadata': {}, 'spans': spans(1, 2, 3, 4)}]
-    assert adjacent_with_count(groups, [{'parts': [{'ref': 4}, {'ref': 1}]}])[1] == 4
     assert adjacent_with_count(groups, [{'parts': [{'ref': 1}, {'ref': 2}]}])[1] == 0
     assert adjacent_with_count(groups, [])[1] == 0
 
