@@ -65,14 +65,14 @@ def test_row_ends_at_bare_lot_after_place_suffix():
             '차량 대폭증가예상(교통 체증)온양5동용화2통용화동1392GS자이아파트')
     start, end = row_span(real, '523-29')
     row = real[start:end]
-    assert row == '523-29상시점멸신호로 위험온양5동용화2통용화동'
+    assert row == '영인면신화리523-29상시점멸신호로 위험온양5동용화2통용화동'
     assert 'GS자이아파트' not in row and '교통 체증' not in row and '상시점멸신호로 위험' in row
 
 
 def test_row_holds_its_own_reason_only():
     start, end = row_span(TABLE, '523-29')
     row = TABLE[start:end]
-    assert row.startswith('523-29상시점멸신호로 위험')
+    assert row.startswith('영인면신화리523-29상시점멸신호로 위험')
     assert '차량정체' not in row and '12-3' not in row and '시야 불량' not in row
 
 
@@ -170,7 +170,7 @@ def test_search_adds_anchor_rows_to_supplements(monkeypatch):
     start, end = row_span(TABLE, '523-29')
     assert turn['anchor_rows'] == {'T1': [(start, end)]}
     assert [(r['id'], r['start'], r['end']) for r in turn['supplements']] == [('T1', start, end)]
-    assert turn['supplements'][0]['text'].startswith('523-29상시점멸')
+    assert turn['supplements'][0]['text'].startswith('영인면신화리523-29상시점멸')
     assert trace['visitor_reference_ids'] == ['T1']
 
 
@@ -375,13 +375,47 @@ def test_prose_sentence_after_another_sentence():
     assert text[start:end] == '대상지에 신화리 523-29를 포함했다.'
 
 
-def test_flat_table_row_still_starts_at_anchor():
+def test_flat_table_row_gains_only_attached_place_names():
     flat = '온양5동용화2통용화동523-29상시점멸신호로 위험온양5동용화2통용화동3-21GS자이아파트 입주'
     start, end = row_span(flat, '523-29')
-    assert flat[start:end] == '523-29상시점멸신호로 위험온양5동용화2통용화동'
+    assert flat[start:end] == '용화동523-29상시점멸신호로 위험온양5동용화2통용화동'
 
 
 def test_sentence_with_earlier_lot_starts_at_anchor():
     text = '신화리 12-3과 523-29를 포함했다.'
     start, end = row_span(text, '523-29')
     assert text[start:end].startswith('523-29를 포함했다')
+
+
+def row_of(text, anchor):
+    start, end = row_span(text, anchor)
+    return text[start:end]
+
+
+def test_pdf_flat_table_with_spaced_neighbour_lots():
+    text = ('스마트팜 사관학교염치읍 염성리 3131,008쌈채소수직형염치읍 염성리 3161,776딸기고설베드염치읍 염성리 3161,420쪽파고설베드'
+            '스마트농업 테스트베드염치읍 염성리 187-11,12448딸기, 쌈채소계단식, 고설베드')
+    row = row_of(text, '187-11')
+    assert row.startswith('염치읍 염성리 187-11') and '313' not in row and '316' not in row
+
+
+def test_bunji_table_row_does_not_swallow_neighbours():
+    text = ('구분위치사업내용신동·남동지구신동 330번지 일원배수펌프장, 하천정비외암지구송악면 역촌리 50번지 일원관로정비, 하천정비'
+            '권곡지구권곡동 157번지 일원배수펌프장, 관로정비실옥지구실옥동 300-6번지 일원배수펌프장, 하천정비'
+            '기곡지구도고면 기곡리 338번지 일원… · 2025.')
+    row = row_of(text, '300-6')
+    assert row.startswith('실옥동 300-6번지 일원배수펌프장, 하천정비')
+    for other in ('330', '50번지', '157', '338'):
+        assert other not in row
+    assert row.endswith('기곡리 ')
+
+
+def test_date_period_is_not_a_prose_terminator():
+    text = '담당자 02-123-4567 기간 : 2018. 북수리 611-4 정비사업 시행'
+    row = row_of(text, '611-4')
+    assert row.startswith('북수리 611-4') and '2018' not in row
+
+
+def test_legal_district_sentence_is_whole():
+    text = '이전 문장입니다. 해당 부지는 영인면 신화리 일대로 (법정리 아산리 445-1)이다. 다음.'
+    assert row_of(text, '445-1') == '해당 부지는 영인면 신화리 일대로 (법정리 아산리 445-1)이다.'

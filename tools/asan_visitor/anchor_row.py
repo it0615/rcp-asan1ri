@@ -36,14 +36,33 @@ def anchors(question):
     return list(dict.fromkeys(found))
 
 
-SENTENCE_END = re.compile(r'(?:[다요]\.|\.)(?=\s|$)|\n')
-SENTENCE_BREAK = re.compile(r'(?:[다요]\.|\.)\s|\n')
+PROSE_END = re.compile(r'[다요]\.(?=\s|$)')
+PROSE_BREAK = re.compile(r'[다요]\.\s|\n')
+SPACED_LOT = re.compile(r'[리동가길로]\s?(\d{1,4})(?!\d)')
+BUNJI_LOT = re.compile(r'(?<![\d-])\d{1,4}(?=번지)')
+PLACE_TOKENS = re.compile(r'(?:(?:[가-힣]{2}|[가-힣]{1,2}\d{1,2})(?:읍|면|동|리|가)\s?){1,2}$')
 LOOKBACK = 200
+
+
+def _other_lot(text, pos):
+    """Start of the first lot written in any form at or after pos, or None."""
+    starts = [m.start() for m in (LOT.search(text, pos), BARE_LOT.search(text, pos), BUNJI_LOT.search(text, pos)) if m]
+    for m in SPACED_LOT.finditer(text, pos):
+        rest = text[m.end(1):]
+        if not (UNIT_ATTACHED.match(rest) or UNIT_SPACED.match(rest)):
+            starts.append(m.start(1))
+            break
+    return min(starts, default=None)
+
+
+def _has_other_lot(stretch):
+    return bool(LOT.search(stretch) or BARE_LOT.search(stretch) or SPACED_LOT.search(stretch)
+                or BUNJI_LOT.search(stretch))
 
 
 def _sentence_start(text, start):
     window_start = max(0, start - LOOKBACK)
-    breaks = list(SENTENCE_BREAK.finditer(text, window_start, start))
+    breaks = list(PROSE_BREAK.finditer(text, window_start, start))
     if breaks:
         begin = breaks[-1].end()
     elif window_start == 0:
@@ -55,27 +74,24 @@ def _sentence_start(text, start):
     return begin
 
 
-def _prose_row(text, start, anchor_end, end):
-    """The whole sentence when the anchor sits alone in a prose sentence, else None."""
+def _row_start(text, start, anchor_end, end):
+    """Start and end of the row: a whole prose sentence, else the anchor with its attached place names."""
     begin = _sentence_start(text, start)
-    if begin is None:
-        return None
-    before = text[begin:start]
-    if LOT.search(before) or BARE_LOT.search(before):
-        return None
-    stop = SENTENCE_END.search(text, anchor_end, end)
-    if stop is None:
-        return None
-    return begin, (stop.start() if stop.group() == '\n' else stop.end())
+    if begin is not None and not _has_other_lot(text[begin:start]):
+        stop = PROSE_END.search(text, anchor_end, end)
+        if stop:
+            return begin, stop.end()
+    tokens = PLACE_TOKENS.search(text, max(0, start - 30), start)
+    return (tokens.start() if tokens else start), end
 
 
 def _spans(text, anchor):
     for match in LOT.finditer(text):
         if match.group() != anchor:
             continue
-        ends = [m.start() for m in (LOT.search(text, match.end()), BARE_LOT.search(text, match.end())) if m]
-        end = min(min(ends, default=len(text)), match.end() + LAST_ROW_CAP)
-        yield _prose_row(text, match.start(), match.end(), end) or (match.start(), end)
+        following = _other_lot(text, match.end())
+        end = min(len(text) if following is None else following, match.end() + LAST_ROW_CAP)
+        yield _row_start(text, match.start(), match.end(), end)
 
 
 def row_span(text, anchor):
