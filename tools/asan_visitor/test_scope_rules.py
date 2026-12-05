@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.asan_visitor import chat, previous_quote, source_request
+from tools.asan_visitor import previous_quote, source_request
 from tools.asan_visitor.chat import CURRENT, VisitorGuide, VisitorReferences
 from tools.asan_visitor.scope_rules import release_narrator
 from tools.asan_visitor.source_request import SourceRequest
