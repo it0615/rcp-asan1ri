@@ -1,0 +1,245 @@
+import json
+import sqlite3
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from tools.asan_ontology import chat as base
+from tools.asan_visitor import previous_quote, source_request
+from tools.asan_visitor.anchor_row import anchors, find_rows, row_span
+from tools.asan_visitor.chat import CURRENT, PRESENTATION, VisitorReferences, VisitorWriter
+from tools.asan_visitor.source_request import SourceRequest
+
+TABLE = '온양3동모종동285-22신호대기시간에 따른 차량정체영인면신화리523-29상시점멸신호로 위험온양5동용화동12-3시야 불량'
+
+
+def test_anchors_in_question():
+    assert anchors('영인면 신화리 523-29는 왜 올라갔나요? 285-22는요?') == ['523-29', '285-22']
+    assert anchors('2019-2026년 계획') == []
+    assert anchors('523-29 그리고 523-29') == ['523-29']
+
+
+def test_row_holds_its_own_reason_only():
+    start, end = row_span(TABLE, '523-29')
+    row = TABLE[start:end]
+    assert row.startswith('523-29상시점멸신호로 위험')
+    assert '차량정체' not in row and '12-3' not in row and '시야 불량' not in row
+
+
+def test_last_row_is_capped_by_text_end():
+    start, end = row_span(TABLE, '12-3')
+    assert TABLE[start:end].endswith('시야 불량') and end == len(TABLE)
+
+
+def test_last_row_is_capped_at_120_after_anchor():
+    text = '앞 설명77-8' + '가' * 300
+    start, end = row_span(text, '77-8')
+    assert start == text.index('77-8')
+    assert end == start + len('77-8') + 120
+
+
+def test_other_lot_not_in_question_ends_row():
+    start, end = row_span(TABLE, '285-22')
+    assert TABLE[start:end].endswith('차량정체영인면신화리')
+
+
+def test_missing_anchor_and_longer_number():
+    assert row_span(TABLE, '999-9') is None
+    assert row_span('가1523-29나', '523-29') is None
+    assert row_span('가523-299나', '523-29') is None
+
+
+def make_index(records):
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('CREATE TABLE record(id TEXT, kind TEXT, title TEXT, text TEXT, locator TEXT)')
+    for ident, text in records.items():
+        db.execute('INSERT INTO record(id, text) VALUES (?, ?)', (ident, text))
+    return db
+
+
+def test_find_rows_all_occurrences_and_two_anchors():
+    twice = '갑523-29하나을523-29둘병285-22셋'
+    index = make_index({'T1': TABLE, 'T2': twice, 'T3': '관련 없음'})
+    found = find_rows(index, ['523-29', '285-22'])
+    assert ('T1', *row_span(TABLE, '523-29')) in found
+    assert ('T1', *row_span(TABLE, '285-22')) in found
+    spans = [(s, e) for i, s, e in found if i == 'T2']
+    assert len(spans) == 3 and spans[0][1] == twice.index('523-29', 5)
+    assert not any(i == 'T3' for i, _, _ in found)
+    assert find_rows(index, ['999-9']) == []
+
+
+# --- search_resolved ---
+
+def run_search(monkeypatch, switch, records, question):
+    if switch:
+        monkeypatch.setenv('ASAN_VISITOR_SWITCHES', switch)
+    else:
+        monkeypatch.delenv('ASAN_VISITOR_SWITCHES', raising=False)
+    scope = SourceRequest((), (), '주소', 0, 'recollection', False, 'any')
+    monkeypatch.setattr(source_request, 'resolve', lambda *a, **k: scope)
+    monkeypatch.setattr(previous_quote, 'select', lambda *a, **k: None)
+
+    def resolve(ident, start, end):
+        return {'id': ident, 'start': start, 'end': end, 'text': records[ident][start:end], 'kind': 'public_catalog',
+                'evidence_id': 'ev-' + ident, 'revision_id': 'rev', 'citation_status': 'x'}
+
+    refs = object.__new__(VisitorReferences)
+    refs.engine = SimpleNamespace(encoder=SimpleNamespace(encode_query=lambda text: np.zeros(3)),
+                                  search_resolved=lambda *a, **k: ([], {}), metadata={},
+                                  index=make_index(records), resolve=resolve)
+    refs.facilities = {}
+    refs.scenes = []
+    refs.vectors = np.zeros((0, 3))
+    refs.rows = []
+    refs.recollection_scene = lambda *a: 0
+    turn = {'planner': 'fake', 'history': [], 'previous_turns': []}
+    token = CURRENT.set(turn)
+    try:
+        _, trace = refs.search_resolved(question, question)
+    finally:
+        CURRENT.reset(token)
+    return turn, trace
+
+
+def test_search_adds_anchor_rows_to_supplements(monkeypatch):
+    turn, trace = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '신화리 523-29는 왜 올라갔나요?')
+    start, end = row_span(TABLE, '523-29')
+    assert turn['anchor_rows'] == {'T1': [(start, end)]}
+    assert [(r['id'], r['start'], r['end']) for r in turn['supplements']] == [('T1', start, end)]
+    assert turn['supplements'][0]['text'].startswith('523-29상시점멸')
+    assert trace['visitor_reference_ids'] == ['T1']
+
+
+def test_search_two_lots_allow_both_rows(monkeypatch):
+    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '523-29와 285-22는 왜요?')
+    assert len(turn['anchor_rows']['T1']) == 2
+    assert len(turn['supplements']) == 2
+
+
+def test_search_switch_off_or_no_hit_changes_nothing(monkeypatch):
+    turn, _ = run_search(monkeypatch, None, {'T1': TABLE}, '523-29는?')
+    assert 'anchor_rows' not in turn and turn['supplements'] == []
+    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '999-9는?')
+    assert 'anchor_rows' not in turn and turn['supplements'] == []
+    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '주소가 어디예요?')
+    assert 'anchor_rows' not in turn and turn['supplements'] == []
+
+
+# --- writer_packet ---
+
+def bound(ident, start, end, text):
+    return {'id': ident, 'start': start, 'end': end, 'text': text, 'kind': 'public_catalog',
+            'evidence_id': 'ev-' + ident, 'revision_id': 'rev'}
+
+
+def test_writer_packet_records_relative_ref_spans():
+    regular = bound('T1', 0, 40, 'x' * 40)           # overlaps the anchor row at 30..50 -> 30..40
+    far = bound('T1', 100, 130, 'y' * 30)            # same record, no overlap
+    other = bound('T2', 30, 50, 'z' * 20)            # other record: absent
+    anchor = bound('T1', 30, 50, 'a' * 20)
+    refs = object.__new__(VisitorReferences)
+    refs.engine = SimpleNamespace(writer_packet=lambda rows: ([regular, far, other], {}))
+    refs.catalog = {}
+    refs.scenes = []
+    refs.source_family = lambda r: 'x'
+    turn = {'supplements': [anchor], 'photos': [], 'previous_turns': [], 'anchor_rows': {'T1': [(30, 50)]}}
+    token = CURRENT.set(turn)
+    try:
+        final, _ = refs.writer_packet([])
+    finally:
+        CURRENT.reset(token)
+    assert turn['anchor_ref_spans'] == {1: [(30, 40)], 2: [], 4: [(0, 20)]}
+    assert final[3] is anchor
+
+
+def test_writer_packet_without_anchor_rows_records_nothing():
+    refs = object.__new__(VisitorReferences)
+    refs.engine = SimpleNamespace(writer_packet=lambda rows: ([bound('T1', 0, 5, 'abcde')], {}))
+    refs.catalog = {}
+    refs.scenes = []
+    refs.source_family = lambda r: 'x'
+    turn = {'supplements': [], 'photos': [], 'previous_turns': []}
+    token = CURRENT.set(turn)
+    try:
+        refs.writer_packet([])
+    finally:
+        CURRENT.reset(token)
+    assert 'anchor_ref_spans' not in turn
+
+
+# --- VisitorWriter ---
+
+ROW = '523-29상시점멸신호로 위험'
+
+
+class Quoting:
+    def __init__(self, claims):
+        self.claims = claims
+
+    def generate_json(self, messages, schema, max_tokens):
+        if schema is PRESENTATION:
+            out = {'request': 'text', 'map': 'none', 'photo': 0}
+        else:
+            out = {'action': 'answer', 'claims': self.claims, 'missing': '', 'clarification': ''}
+        return json.dumps(out, ensure_ascii=False), 'stop'
+
+
+def doc_group(ref, text):
+    return {'metadata': {'role': 'document', 'use': 'source_document', 'kind': 'public_catalog',
+                         'source': f'source{ref}', 'speaker': None, 'title': '기록'},
+            'spans': [{'text': text, 'ref': ref, 'label': '구간'}]}
+
+
+def run_writer(monkeypatch, switch, spans, claims, ref_spans=None):
+    if switch:
+        monkeypatch.setenv('ASAN_VISITOR_SWITCHES', switch)
+    else:
+        monkeypatch.delenv('ASAN_VISITOR_SWITCHES', raising=False)
+    data = {'question': '523-29는 왜?', 'recent_dialogue': [], 'oral_episodes': [],
+            'sources': [doc_group(ref, text) for ref, text in spans.items()]}
+    state = {'photos': [], 'media': [], 'regular_refs': len(spans), 'scene_refs': [], 'scene_ids': [],
+             'scene_texts': [], 'document_refs': [], 'document_names': {}, 'previous_turns': [], 'photo_refs': {},
+             'families': {ref: 'public_record' for ref in spans}, 'scope': SourceRequest((), (), '주소', 0),
+             'anchor_ref_spans': {1: [], 2: [(0, len(ROW))]} if ref_spans is None else ref_spans}
+    token = CURRENT.set(state)
+    try:
+        out, _ = VisitorWriter(Quoting(claims)).generate_json(
+            [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
+    finally:
+        CURRENT.reset(token)
+    return state, json.loads(out)
+
+
+SPANS = {1: '앞 문단 ' + '차량정체 이야기', 2: ROW, 3: '다른 기록의 문장'}
+
+
+def claim(ref, quote):
+    return {'text': '답', 'support': [{'ref': ref, 'quote': quote}]}
+
+
+def test_ref_without_overlap_is_not_offered(monkeypatch):
+    state, _ = run_writer(monkeypatch, 'anchor_row', SPANS, [])
+    assert state['writer_refs'] == [2, 3]
+
+
+def test_switch_off_offers_everything(monkeypatch):
+    state, _ = run_writer(monkeypatch, None, SPANS, [claim(1, '차량정체')])
+    assert state['writer_refs'] == [1, 2, 3]
+    assert state['rejected_claims'] == 0
+
+
+def test_quote_outside_row_is_rejected_inside_kept(monkeypatch):
+    spans = {**SPANS, 2: ROW + '온양5동 다른 사유'}
+    claims = [claim(2, '상시점멸신호로 위험'), claim(2, '다른 사유'), claim(3, '다른 기록'), claim(2, '없는 말')]
+    state, out = run_writer(monkeypatch, 'anchor_row', spans, claims)
+    assert [c['support'][0]['quote'] for c in out['claims']] == ['상시점멸신호로 위험', '다른 기록']
+    assert state['rejected_claims'] == 2
+
+
+def test_empty_anchor_ref_spans_changes_nothing(monkeypatch):
+    state, out = run_writer(monkeypatch, 'anchor_row', SPANS, [claim(1, '차량정체')], ref_spans={})
+    assert state['writer_refs'] == [1, 2, 3]
+    assert state['rejected_claims'] == 0 and len(out['claims']) == 1

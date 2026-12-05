@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules
+from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules, anchor_row
 from .book_review import BookReview
 from .writer_context import CONTEXT_NOTE, compact_context
 from tools.asan_ontology import chat as archive
@@ -221,6 +221,17 @@ class VisitorReferences:
                 bound = self.resolve(r['id'],0,min(len(r['text']),280))
                 bound['channels'] = ['visitor_reference']
                 selected.append(bound)
+        lots = anchor_row.anchors(original) if switches.enabled('anchor_row') else []
+        found = anchor_row.find_rows(self.engine.index, lots) if lots else []
+        if found:
+            # The cited row, not the whole table record, must carry a lot-number answer.
+            turn['anchor_rows'] = {}
+            have = {(r['id'], r['start'], r['end']) for r in selected}
+            for record_id, start, end in found:
+                turn['anchor_rows'].setdefault(record_id, []).append((start, end))
+                if (record_id, start, end) not in have:
+                    have.add((record_id, start, end))
+                    selected.append({**self.resolve(record_id, start, end), 'channels': ['visitor_reference']})
         CURRENT.get().update(supplements=selected, photos=photos)
         kinds = {'project_interview': ('audio', 'reviewed_resident'), 'village_book': ('book', 'unreviewed_ocr')}
         scene_family = None
@@ -327,6 +338,11 @@ class VisitorReferences:
                 if matches_narrator(row, turn['scope'].narrator, turn['prior_narrators'])}
         turn['span_origins'] = {n: (r['evidence_id'], r['revision_id'], r['start'])
                                 for n, r in enumerate(final, 1)}
+        if turn.get('anchor_rows'):
+            turn['anchor_ref_spans'] = {
+                n: [(max(a, row['start']) - row['start'], min(b, row['end']) - row['start'])
+                    for a, b in turn['anchor_rows'][row['id']] if max(a, row['start']) < min(b, row['end'])]
+                for n, row in enumerate(final, 1) if row['id'] in turn['anchor_rows']}
         return final, meta
 
 
@@ -519,6 +535,10 @@ class VisitorWriter:
             allowed &= turn['narrator_refs']
         if selected_photos:
             allowed = {ref for ref in allowed if families[ref]!='photo' or ref in selected_photos}
+        anchor_spans = turn.get('anchor_ref_spans') if switches.enabled('anchor_row') else None
+        if anchor_spans:
+            # A record that holds the asked lot number is offered only where it overlaps that row.
+            allowed = {ref for ref in allowed if anchor_spans.get(ref, True)}
 
         groups = []
         quotable = set()
@@ -604,6 +624,14 @@ class VisitorWriter:
         photo_refs = {ref for ref in visible if families[ref] == 'photo'}
         for claim in kept:
             claim['support'] = repair_support_refs(claim['support'], visible, turn.get('span_origins', {}), photo_refs)
+        if anchor_spans:
+            def inside_row(link):
+                ref = link['ref']
+                if ref not in anchor_spans:
+                    return True
+                at = visible[ref].find(link['quote']) if isinstance(link.get('quote'), str) else -1
+                return at >= 0 and any(a <= at and at + len(link['quote']) <= b for a, b in anchor_spans[ref])
+            kept = [claim for claim in kept if all(inside_row(link) for link in claim['support'])]
         turn['rejected_claims'] = len(claims) - len(kept)
         draft['claims'] = kept
         speakers={g['metadata'].get('speaker') for g in data['sources'] if g['metadata'].get('role')=='resident'}
