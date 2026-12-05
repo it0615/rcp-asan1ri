@@ -372,7 +372,7 @@ def display_answer(result, turn, session):
     choice=turn.get('presentation',{'request':'text'})
     result['retrieval_trace']['presentation']=choice
     if 'term_explanation' in turn:
-        gloss = turn['term_explanation']
+        gloss = {**turn['term_explanation'], 'answer': strip_reference_parentheses(turn['term_explanation']['answer'])}
         result.update(answer=gloss['answer'], mode='answer', items=[])
         result['retrieval_trace']['term_meaning'] = {k: v for k, v in gloss.items() if k != 'answer'}
         if session and session.get('turns'):
@@ -437,13 +437,32 @@ def repair_support_refs(links, texts, origins, photo_refs):
 _RESIDENT_PARTICLES = {'는': '은', '가': '이', '를': '을', '와': '과', '로': '으로'}
 
 
-_REFERENCE_PARENS = re.compile(
-    r'\s*\((?:id:\s*)?\d{1,3}(?:\s*,\s*(?:id:\s*)?\d{1,3})*\)(?=[.!?…”’"\')\s]*$)')
+_NOTES = '|'.join(re.escape(archive._LABELS[k].split(' · ')[0])
+                  for k in ('unreviewed_ocr', 'caption_only', 'instrument_only', 'editorial_only'))
+_LABELLED = (r'(?:id|출처|근거|자료)\s*[:：]?\s*\d{1,3}(?:\s*[,，、]\s*(?:(?:id|출처|근거|자료)\s*[:：]?\s*)?\d{1,3})*'
+             r'|(?:' + _NOTES + r')(?:\s*,\s*(?:' + _NOTES + r'))*')
+_BARE = r'\d{1,3}(?:\s*,\s*\d{1,3})*'
+
+
+def _unit(inner):
+    return (r'(?:\(\s*(?:' + inner + r')\s*\)|（\s*(?:' + inner + r')\s*）'
+            r'|\[\s*(?:' + inner + r')\s*\]|［\s*(?:' + inner + r')\s*］)')
+
+
+_CLOSERS = '”’"\')'
+# A reference group at the end of a sentence (before its punctuation), after it, or a number group at the very end.
+_REF_BEFORE_STOP = re.compile(
+    r'(?:\s*' + _unit(_LABELLED) + r')+(?=[' + _CLOSERS + r']*(?:[.!?…]+[' + _CLOSERS + r']*(?:\s|$)|$))', re.I)
+_REF_AFTER_STOP = re.compile(r'(?<=[.!?…”’"])\s*(?:' + _unit(_LABELLED) + r'\s*)+(?=\s|$)', re.I)
+_REF_AT_END = re.compile(
+    r'(?:\s*' + _unit(_LABELLED + '|' + _BARE) + r')+(?=[.!?…' + _CLOSERS + r'\s]*$)', re.I)
 
 
 def strip_reference_parentheses(text):
-    """Drop a trailing numeric reference such as (id: 41) or (8); keep closing punctuation."""
-    return _REFERENCE_PARENS.sub('', text)
+    """Drop reference parentheses (ids, source numbers, source notes) at each sentence end; keep punctuation."""
+    text = _REF_BEFORE_STOP.sub('', text)
+    text = _REF_AFTER_STOP.sub('', text)
+    return _REF_AT_END.sub('', text)
 
 
 def render_resident_codes(text, speakers):
@@ -657,6 +676,8 @@ class VisitorWriter:
         for field in ('missing','clarification'):
             if not meaningful(draft.get(field)):
                 draft[field]=''
+            else:
+                draft[field]=strip_reference_parentheses(draft[field])
         return json.dumps(draft,ensure_ascii=False), finish
 
 
