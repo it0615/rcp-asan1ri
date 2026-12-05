@@ -437,6 +437,15 @@ def repair_support_refs(links, texts, origins, photo_refs):
 _RESIDENT_PARTICLES = {'는': '은', '가': '이', '를': '을', '와': '과', '로': '으로'}
 
 
+_REFERENCE_PARENS = re.compile(
+    r'\s*\((?:id:\s*)?\d{1,3}(?:\s*,\s*(?:id:\s*)?\d{1,3})*\)(?=[.!?…”’"\')\s]*$)')
+
+
+def strip_reference_parentheses(text):
+    """Drop a trailing numeric reference such as (id: 41) or (8); keep closing punctuation."""
+    return _REFERENCE_PARENS.sub('', text)
+
+
 def render_resident_codes(text, speakers):
     """Keep a generated particle in agreement when replacing an archive speaker code."""
     codes = sorted(filter(None, speakers), key=len, reverse=True)
@@ -640,7 +649,7 @@ class VisitorWriter:
         draft['claims'] = kept
         speakers={g['metadata'].get('speaker') for g in data['sources'] if g['metadata'].get('role')=='resident'}
         for claim in draft.get('claims',[]):
-            claim['text'] = render_resident_codes(claim['text'], speakers)
+            claim['text'] = strip_reference_parentheses(render_resident_codes(claim['text'], speakers))
         for field in ('missing','clarification'):
             if not meaningful(draft.get(field)):
                 draft[field]=''

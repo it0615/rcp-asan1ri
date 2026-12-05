@@ -128,12 +128,7 @@ def _items(draft, rows, retriever):
             if quote not in quotes:
                 quotes.append(quote)
         else:
-            notes = list(dict.fromkeys(q["label"].split(" · ")[0] for q in quotes if q["citation_status"] in
-                                       {"unreviewed_ocr", "caption_only", "instrument_only", "editorial_only"}))
-            sentence = claim["text"].strip()
-            if notes:
-                sentence += " (" + ", ".join(notes) + ")"
-            items.append({"answer": sentence, "quotes": quotes,
+            items.append({"answer": claim["text"].strip(), "quotes": quotes,
                           "evidence_ids": list(dict.fromkeys(q["id"] for q in quotes))})
     return items
 
