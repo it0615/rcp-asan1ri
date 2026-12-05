@@ -589,6 +589,10 @@ class VisitorWriter:
         turn['writer_refs'] = sorted(quotable)
         if doc_intent and selection['request'] == 'text':
             citations = document_identity.choose(self.backend, data['question'], scope, groups, intent=doc_intent)
+            if citations and anchor_spans:
+                shown = {s['ref']: s['text'] for group in groups for s in group['spans']}
+                citations = [c for c in citations if c['ref'] not in anchor_spans
+                             or anchor_row.inside_rows(shown.get(c['ref'], ''), c.get('quote'), anchor_spans[c['ref']])]
             if citations:
                 claims = [{'text':'기록에는 이렇게 적혀 있어요. “'+citations[0]['quote']+'”', 'support':[citations[0]]}]
                 for citation in citations[1:]:
@@ -638,13 +642,10 @@ class VisitorWriter:
         for claim in kept:
             claim['support'] = repair_support_refs(claim['support'], visible, turn.get('span_origins', {}), photo_refs)
         if anchor_spans:
-            def inside_row(link):
-                ref = link['ref']
-                if ref not in anchor_spans:
-                    return True
-                at = visible[ref].find(link['quote']) if isinstance(link.get('quote'), str) else -1
-                return at >= 0 and any(a <= at and at + len(link['quote']) <= b for a, b in anchor_spans[ref])
-            kept = [claim for claim in kept if all(inside_row(link) for link in claim['support'])]
+            kept = [claim for claim in kept if all(
+                link['ref'] not in anchor_spans
+                or anchor_row.inside_rows(visible[link['ref']], link.get('quote'), anchor_spans[link['ref']])
+                for link in claim['support'])]
         turn['rejected_claims'] = len(claims) - len(kept)
         draft['claims'] = kept
         speakers={g['metadata'].get('speaker') for g in data['sources'] if g['metadata'].get('role')=='resident'}
@@ -681,6 +682,9 @@ class VisitorGuide:
             result['retrieval_trace']['source_request'] = scope
             if 'narrator_released' in turn:
                 result['retrieval_trace']['narrator_released'] = turn['narrator_released']
+            if turn.get('anchor_rows'):
+                result['retrieval_trace']['anchor_rows'] = {
+                    rid: [[a, b] for a, b in rows] for rid, rows in turn['anchor_rows'].items()}
             if 'document_intent' in turn:
                 result['retrieval_trace']['document_intent'] = turn['document_intent']
             if 'quote_choice' in turn:

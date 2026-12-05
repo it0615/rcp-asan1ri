@@ -15,9 +15,25 @@ TABLE = '온양3동모종동285-22신호대기시간에 따른 차량정체영�
 
 
 def test_anchors_in_question():
-    assert anchors('영인면 신화리 523-29는 왜 올라갔나요? 285-22는요?') == ['523-29', '285-22']
+    assert anchors('영인면 신화리 523-29는 왜 올라갔나요? 모종동 285-22는요?') == ['523-29', '285-22']
     assert anchors('2019-2026년 계획') == []
-    assert anchors('523-29 그리고 523-29') == ['523-29']
+    assert anchors('신화리 523-29 그리고 신화리 523-29') == ['523-29']
+    assert anchors('523-29번지는 왜요?') == ['523-29']
+    assert anchors('신화리 523-29 번지') == ['523-29']
+
+
+def test_anchors_need_place_context():
+    for text in ['1-2학년 때 이야기', '전화 041-541-2345', '2024-03-15 행사', '523-29 어디야?']:
+        assert anchors(text) == [], text
+
+
+def test_row_ends_at_bare_lot_after_place_suffix():
+    real = ('영인면신화리523-29상시점멸신호로 위험온양5동용화2통용화동775GS자이아파트 입주 및 온양농협 대규모 점포 개점 시 '
+            '차량 대폭증가예상(교통 체증)온양5동용화2통용화동1392GS자이아파트')
+    start, end = row_span(real, '523-29')
+    row = real[start:end]
+    assert row == '523-29상시점멸신호로 위험온양5동용화2통용화동'
+    assert 'GS자이아파트' not in row and '교통 체증' not in row and '상시점멸신호로 위험' in row
 
 
 def test_row_holds_its_own_reason_only():
@@ -55,7 +71,8 @@ def make_index(records):
     db.row_factory = sqlite3.Row
     db.execute('CREATE TABLE record(id TEXT, kind TEXT, title TEXT, text TEXT, locator TEXT)')
     for ident, text in records.items():
-        db.execute('INSERT INTO record(id, text) VALUES (?, ?)', (ident, text))
+        kind = 'audio' if ident.startswith('AUDIO') else 'public_catalog'
+        db.execute('INSERT INTO record(id, kind, text) VALUES (?, ?, ?)', (ident, kind, text))
     return db
 
 
@@ -69,6 +86,17 @@ def test_find_rows_all_occurrences_and_two_anchors():
     assert len(spans) == 3 and spans[0][1] == twice.index('523-29', 5)
     assert not any(i == 'T3' for i, _, _ in found)
     assert find_rows(index, ['999-9']) == []
+
+
+def test_find_rows_scans_only_document_kinds():
+    index = make_index({'AUDIO-1': TABLE, 'T1': TABLE})
+    assert {i for i, _, _ in find_rows(index, ['523-29'])} == {'T1'}
+
+
+def test_find_rows_ignores_anchor_that_is_everywhere():
+    common = {f'T{n}': f'가동1-2나{n}' for n in range(13)}
+    assert find_rows(make_index(common), ['1-2']) == []
+    assert len(find_rows(make_index({f'T{n}': f'가동1-2나{n}' for n in range(12)}), ['1-2'])) == 12
 
 
 # --- search_resolved ---
@@ -114,15 +142,15 @@ def test_search_adds_anchor_rows_to_supplements(monkeypatch):
 
 
 def test_search_two_lots_allow_both_rows(monkeypatch):
-    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '523-29와 285-22는 왜요?')
+    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '신화리 523-29와 모종동 285-22는 왜요?')
     assert len(turn['anchor_rows']['T1']) == 2
     assert len(turn['supplements']) == 2
 
 
 def test_search_switch_off_or_no_hit_changes_nothing(monkeypatch):
-    turn, _ = run_search(monkeypatch, None, {'T1': TABLE}, '523-29는?')
+    turn, _ = run_search(monkeypatch, None, {'T1': TABLE}, '신화리 523-29는?')
     assert 'anchor_rows' not in turn and turn['supplements'] == []
-    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '999-9는?')
+    turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '신화리 999-9는?')
     assert 'anchor_rows' not in turn and turn['supplements'] == []
     turn, _ = run_search(monkeypatch, 'anchor_row', {'T1': TABLE}, '주소가 어디예요?')
     assert 'anchor_rows' not in turn and turn['supplements'] == []
@@ -193,7 +221,7 @@ def doc_group(ref, text):
             'spans': [{'text': text, 'ref': ref, 'label': '구간'}]}
 
 
-def run_writer(monkeypatch, switch, spans, claims, ref_spans=None):
+def run_writer(monkeypatch, switch, spans, claims, ref_spans=None, intent=None):
     if switch:
         monkeypatch.setenv('ASAN_VISITOR_SWITCHES', switch)
     else:
@@ -203,7 +231,7 @@ def run_writer(monkeypatch, switch, spans, claims, ref_spans=None):
     state = {'photos': [], 'media': [], 'regular_refs': len(spans), 'scene_refs': [], 'scene_ids': [],
              'scene_texts': [], 'document_refs': [], 'document_names': {}, 'previous_turns': [], 'photo_refs': {},
              'families': {ref: 'public_record' for ref in spans}, 'scope': SourceRequest((), (), '주소', 0),
-             'anchor_ref_spans': {1: [], 2: [(0, len(ROW))]} if ref_spans is None else ref_spans}
+             'document_intent': intent, 'anchor_ref_spans': {1: [], 2: [(0, len(ROW))]} if ref_spans is None else ref_spans}
     token = CURRENT.set(state)
     try:
         out, _ = VisitorWriter(Quoting(claims)).generate_json(
@@ -243,3 +271,58 @@ def test_empty_anchor_ref_spans_changes_nothing(monkeypatch):
     state, out = run_writer(monkeypatch, 'anchor_row', SPANS, [claim(1, '차량정체')], ref_spans={})
     assert state['writer_refs'] == [1, 2, 3]
     assert state['rejected_claims'] == 0 and len(out['claims']) == 1
+
+
+def test_quote_passes_if_any_occurrence_is_inside_row(monkeypatch):
+    spans = {**SPANS, 2: '위험 앞부분 ' + ROW}
+    # first occurrence of '위험' lies outside the row range, the second inside
+    state, out = run_writer(monkeypatch, 'anchor_row', spans, [claim(2, '위험')],
+                            ref_spans={1: [], 2: [(len('위험 앞부분 '), len(spans[2]))]})
+    assert len(out['claims']) == 1 and state['rejected_claims'] == 0
+
+
+def test_document_intent_citations_are_filtered_to_row(monkeypatch):
+    from tools.asan_visitor import document_identity
+    cites = [{'ref': 2, 'quote': '상시점멸신호로 위험'}, {'ref': 2, 'quote': '다른 사유'}, {'ref': 3, 'quote': '다른 기록'}]
+    monkeypatch.setattr(document_identity, 'choose', lambda *a, **k: [dict(c) for c in cites])
+    spans = {**SPANS, 2: ROW + '온양5동 다른 사유'}
+    _, out = run_writer(monkeypatch, 'anchor_row', spans, [], intent='other')
+    assert [c['support'][0]['quote'] for c in out['claims']] == ['상시점멸신호로 위험', '다른 기록']
+
+
+def test_document_intent_falls_through_when_nothing_remains(monkeypatch):
+    from tools.asan_visitor import document_identity
+    monkeypatch.setattr(document_identity, 'choose', lambda *a, **k: [{'ref': 2, 'quote': '다른 사유'}])
+    spans = {**SPANS, 2: ROW + '온양5동 다른 사유'}
+    _, out = run_writer(monkeypatch, 'anchor_row', spans, [claim(3, '다른 기록')], intent='other')
+    assert [c['support'][0]['quote'] for c in out['claims']] == ['다른 기록']
+
+
+def test_document_intent_unchanged_when_switch_off(monkeypatch):
+    from tools.asan_visitor import document_identity
+    monkeypatch.setattr(document_identity, 'choose', lambda *a, **k: [{'ref': 1, 'quote': '차량정체'}])
+    _, out = run_writer(monkeypatch, None, SPANS, [], intent='other')
+    assert len(out['claims']) == 1
+
+
+def test_ask_copies_anchor_rows_to_trace():
+    from tools.asan_visitor.chat import VisitorGuide
+
+    class Inner:
+        retriever = SimpleNamespace(engine=SimpleNamespace(facilities={}))
+        generator = SimpleNamespace(backend=SimpleNamespace(backend='fake'))
+
+        def __init__(self, rows):
+            self.rows = rows
+
+        def ask(self, question, session=None, *, persona=None, graph=True):
+            turn = CURRENT.get()
+            turn['scope'] = SimpleNamespace(describe=lambda: {})
+            if self.rows:
+                turn['anchor_rows'] = self.rows
+            return {'persona': 'p', 'mode': 'answer', 'answer': 'a', 'items': [], 'media': [],
+                    'retrieval_trace': {'packet_ids': []}}
+
+    trace = VisitorGuide(Inner({'T1': [(3, 9)]})).ask('q')['retrieval_trace']
+    assert trace['anchor_rows'] == {'T1': [[3, 9]]}
+    assert 'anchor_rows' not in VisitorGuide(Inner(None)).ask('q')['retrieval_trace']

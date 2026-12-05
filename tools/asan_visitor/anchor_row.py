@@ -11,16 +11,29 @@ LOT = re.compile(r'(?<!\d)(?!\d{4}-\d{4}(?!\d))\d{1,4}-\d{1,4}(?!\d)')
 LAST_ROW_CAP = 120
 
 
+PLACE_BEFORE = '리동가읍면'
+BARE_LOT = re.compile(r'(?<=[리동가])\d{1,4}(?:-\d{1,4})?(?!\d)')
+RECORD_KINDS = ('public_catalog', 'web', 'web_capture')
+MAX_OCCURRENCES = 12
+
+
 def anchors(question):
-    return list(dict.fromkeys(LOT.findall(question)))
+    """Lot numbers that carry place context: after 리/동/가/읍/면 or before 번지."""
+    found = []
+    for match in LOT.finditer(question):
+        before = question[:match.start()].rstrip()
+        after = question[match.end():].lstrip()
+        if before.endswith(tuple(PLACE_BEFORE)) or after.startswith('번지'):
+            found.append(match.group())
+    return list(dict.fromkeys(found))
 
 
 def _spans(text, anchor):
     for match in LOT.finditer(text):
         if match.group() != anchor:
             continue
-        following = LOT.search(text, match.end())
-        end = following.start() if following else len(text)
+        ends = [m.start() for m in (LOT.search(text, match.end()), BARE_LOT.search(text, match.end())) if m]
+        end = min(ends, default=len(text))
         yield match.start(), min(end, match.end() + LAST_ROW_CAP)
 
 
@@ -30,10 +43,28 @@ def row_span(text, anchor):
 
 def find_rows(index, anchors):
     wanted = set(anchors)
-    found = []
-    for record_id, text in index.execute('SELECT id, text FROM record'):
+    marks = ','.join('?' * len(RECORD_KINDS))
+    per_anchor = {anchor: [] for anchor in wanted}
+    for record_id, text in index.execute(f'SELECT id, text FROM record WHERE kind IN ({marks})', RECORD_KINDS):
         if not text:
             continue
         for anchor in dict.fromkeys(m.group() for m in LOT.finditer(text) if m.group() in wanted):
-            found.extend((record_id, start, end) for start, end in _spans(text, anchor))
+            per_anchor[anchor].extend((record_id, start, end) for start, end in _spans(text, anchor))
+    found = []
+    for anchor in anchors:
+        # A number that appears everywhere is not a lot the visitor named.
+        if len(per_anchor.get(anchor, ())) <= MAX_OCCURRENCES:
+            found.extend(per_anchor.get(anchor, ()))
     return found
+
+
+def inside_rows(visible_text, quote, ranges):
+    """True when some occurrence of the quote lies fully inside one allowed range."""
+    if not isinstance(quote, str) or not quote:
+        return False
+    at = visible_text.find(quote)
+    while at >= 0:
+        if any(a <= at and at + len(quote) <= b for a, b in ranges):
+            return True
+        at = visible_text.find(quote, at + 1)
+    return False
