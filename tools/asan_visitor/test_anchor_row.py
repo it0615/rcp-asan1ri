@@ -27,6 +27,15 @@ def test_anchors_need_place_context():
         assert anchors(text) == [], text
 
 
+def test_anchors_reject_unit_suffix_but_keep_lot_markers():
+    assert anchors('우리 1-2학년 때 이야기') == []
+    assert anchors('아산리 3-4명이 갔다') == []
+    assert anchors('아산리 3-4 명이 갔다') == []
+    assert anchors('신화리 523-29번지는요?') == ['523-29']
+    assert anchors('영인면 신화리 523-29는 왜') == ['523-29']
+    assert anchors('신화리 523-29에 뭐가 있나요?') == ['523-29']
+
+
 def test_row_ends_at_bare_lot_after_place_suffix():
     real = ('영인면신화리523-29상시점멸신호로 위험온양5동용화2통용화동775GS자이아파트 입주 및 온양농협 대규모 점포 개점 시 '
             '차량 대폭증가예상(교통 체증)온양5동용화2통용화동1392GS자이아파트')

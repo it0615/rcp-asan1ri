@@ -15,6 +15,9 @@ PLACE_BEFORE = '리동가읍면'
 BARE_LOT = re.compile(r'(?<=[리동가])\d{1,4}(?:-\d{1,4})?(?!\d)')
 RECORD_KINDS = ('public_catalog', 'web', 'web_capture')
 MAX_OCCURRENCES = 12
+# Counting, time and school units: a number followed by one of these is not a lot number.
+UNITS = ('학년', '반', '년', '월', '일', '시', '분', '명', '개', '세', '살', '호선', '층',
+         '번째', '차', '회', '등', '위', '대', '권', '쪽', '페이지')
 
 
 def anchors(question):
@@ -23,7 +26,7 @@ def anchors(question):
     for match in LOT.finditer(question):
         before = question[:match.start()].rstrip()
         after = question[match.end():].lstrip()
-        if before.endswith(tuple(PLACE_BEFORE)) or after.startswith('번지'):
+        if after.startswith('번지') or (before.endswith(tuple(PLACE_BEFORE)) and not after.startswith(UNITS)):
             found.append(match.group())
     return list(dict.fromkeys(found))
 
