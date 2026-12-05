@@ -36,13 +36,46 @@ def anchors(question):
     return list(dict.fromkeys(found))
 
 
+SENTENCE_END = re.compile(r'(?:[다요]\.|\.)(?=\s|$)|\n')
+SENTENCE_BREAK = re.compile(r'(?:[다요]\.|\.)\s|\n')
+LOOKBACK = 200
+
+
+def _sentence_start(text, start):
+    window_start = max(0, start - LOOKBACK)
+    breaks = list(SENTENCE_BREAK.finditer(text, window_start, start))
+    if breaks:
+        begin = breaks[-1].end()
+    elif window_start == 0:
+        begin = 0
+    else:
+        return None
+    while begin < start and text[begin].isspace():
+        begin += 1
+    return begin
+
+
+def _prose_row(text, start, anchor_end, end):
+    """The whole sentence when the anchor sits alone in a prose sentence, else None."""
+    begin = _sentence_start(text, start)
+    if begin is None:
+        return None
+    before = text[begin:start]
+    if LOT.search(before) or BARE_LOT.search(before):
+        return None
+    stop = SENTENCE_END.search(text, anchor_end, end)
+    if stop is None:
+        return None
+    return begin, (stop.start() if stop.group() == '\n' else stop.end())
+
+
 def _spans(text, anchor):
     for match in LOT.finditer(text):
         if match.group() != anchor:
             continue
         ends = [m.start() for m in (LOT.search(text, match.end()), BARE_LOT.search(text, match.end())) if m]
-        end = min(ends, default=len(text))
-        yield match.start(), min(end, match.end() + LAST_ROW_CAP)
+        end = min(min(ends, default=len(text)), match.end() + LAST_ROW_CAP)
+        yield _prose_row(text, match.start(), match.end(), end) or (match.start(), end)
 
 
 def row_span(text, anchor):

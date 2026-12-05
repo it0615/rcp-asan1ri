@@ -359,3 +359,29 @@ def test_ask_copies_anchor_rows_to_trace():
     trace = VisitorGuide(Inner({'T1': [(3, 9)]})).ask('q')['retrieval_trace']
     assert trace['anchor_rows'] == {'T1': [[3, 9]]}
     assert 'anchor_rows' not in VisitorGuide(Inner(None)).ask('q')['retrieval_trace']
+
+
+PROSE = '아산시는 2026년 회전교차로 타당성조사 대상지에 영인면 신화리 523-29를 포함했다. 다음 문장.'
+
+
+def test_prose_anchor_row_is_whole_sentence():
+    start, end = row_span(PROSE, '523-29')
+    assert PROSE[start:end] == '아산시는 2026년 회전교차로 타당성조사 대상지에 영인면 신화리 523-29를 포함했다.'
+
+
+def test_prose_sentence_after_another_sentence():
+    text = '앞 문장이다. 대상지에 신화리 523-29를 포함했다.\n다음'
+    start, end = row_span(text, '523-29')
+    assert text[start:end] == '대상지에 신화리 523-29를 포함했다.'
+
+
+def test_flat_table_row_still_starts_at_anchor():
+    flat = '온양5동용화2통용화동523-29상시점멸신호로 위험온양5동용화2통용화동3-21GS자이아파트 입주'
+    start, end = row_span(flat, '523-29')
+    assert flat[start:end] == '523-29상시점멸신호로 위험온양5동용화2통용화동'
+
+
+def test_sentence_with_earlier_lot_starts_at_anchor():
+    text = '신화리 12-3과 523-29를 포함했다.'
+    start, end = row_span(text, '523-29')
+    assert text[start:end].startswith('523-29를 포함했다')
