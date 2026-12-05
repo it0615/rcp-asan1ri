@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules, anchor_row
+from . import document_identity, postal, scenes, provenance, source_request, previous_quote, term_meaning, switches, scope_rules, anchor_row, writer_order
 from .book_review import BookReview
 from .writer_context import CONTEXT_NOTE, compact_context
 from tools.asan_ontology import chat as archive
@@ -551,6 +551,8 @@ class VisitorWriter:
                 if group['metadata']['use'] in archive._LABELS:
                     quotable.update(span['ref'] for span in spans)
 
+        if switches.enabled('adjacent_utterances'):
+            groups = writer_order.adjacent(groups, data['oral_episodes'])
         payload = {**data, 'sources': groups}
         doc_intent = turn.get('document_intent')
         if doc_intent == 'name_origin':

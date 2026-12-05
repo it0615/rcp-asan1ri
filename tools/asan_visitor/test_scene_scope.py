@@ -31,13 +31,13 @@ def group(ref, oral=False):
 
 
 def run_writer(monkeypatch, switches, previous=(), scope=None, question='거기 주소가 뭐야?', scene=2,
-               scene_text=SCENE_TEXT, names=None):
+               scene_text=SCENE_TEXT, names=None, sources=None, episodes=None, sent=None):
     if switches:
         monkeypatch.setenv('ASAN_VISITOR_SWITCHES', switches)
     else:
         monkeypatch.delenv('ASAN_VISITOR_SWITCHES', raising=False)
-    data = {'question': question, 'recent_dialogue': [], 'oral_episodes': [],
-            'sources': [group(1, True), group(2, True), group(3), group(4), group(5)]}
+    data = {'question': question, 'recent_dialogue': [], 'oral_episodes': episodes or [],
+            'sources': sources or [group(1, True), group(2, True), group(3), group(4), group(5)]}
     scene_refs = [[] for _ in range(5)]
     scene_refs[scene-1] = [2]
     scene_ids = [set() for _ in range(5)]
@@ -51,7 +51,14 @@ def run_writer(monkeypatch, switches, previous=(), scope=None, question='거기 
              'scope': scope or SourceRequest((), (), '주소', scene)}
     token = CURRENT.set(state)
     try:
-        VisitorWriter(Backend()).generate_json(
+        backend = Backend()
+        if sent is not None:
+            inner = backend.generate_json
+            def record(messages, schema, max_tokens):
+                sent.append(messages)
+                return inner(messages, schema, max_tokens)
+            backend.generate_json = record
+        VisitorWriter(backend).generate_json(
             [{'role': 'system', 'content': 'test'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 150)
     finally:
         CURRENT.reset(token)
