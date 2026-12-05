@@ -30,7 +30,8 @@ def test_anchors_need_place_context():
 def test_anchors_reject_unit_suffix_but_keep_lot_markers():
     assert anchors('우리 1-2학년 때 이야기') == []
     assert anchors('아산리 3-4명이 갔다') == []
-    assert anchors('아산리 3-4 명이 갔다') == []
+    assert anchors('아산리 3-4 명 갔다') == []
+    assert anchors('아산리 3-4 명 정도 갔다') == []
     assert anchors('신화리 523-29번지는요?') == ['523-29']
     assert anchors('영인면 신화리 523-29는 왜') == ['523-29']
     assert anchors('신화리 523-29에 뭐가 있나요?') == ['523-29']
@@ -41,6 +42,16 @@ def test_anchors_reject_unit_suffix_but_keep_lot_markers():
                                   ' 년도', ' 살던 곳', '는', '에', '번지는요?', ' 번지'])
 def test_real_lot_tails_keep_anchor(tail):
     assert anchors('영인면 신화리 523-29' + tail) == ['523-29']
+
+
+@pytest.mark.parametrize('tail', [' 일은', ' 시가', ' 일이', ' 차는', ' 대가', ' 분을', ' 반이', ' 명이'])
+def test_spaced_unit_followed_by_particle_keeps_anchor(tail):
+    assert anchors('신화리 523-29' + tail) == ['523-29']
+
+
+@pytest.mark.parametrize('text', ['아산리 3-4 명', '아산리 3-4 명 정도 갔다', '아산리 3-4 명?', '아산리 3-4 일, 머물렀다'])
+def test_spaced_whole_word_unit_rejects_anchor(text):
+    assert anchors(text) == []
 
 
 @pytest.mark.parametrize('text', ['우리 1-2학년 때', '아산리 3-4명이 갔다', '아산리 3-4 명', '우리 동 2-3년 전',

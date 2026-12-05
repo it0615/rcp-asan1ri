@@ -16,9 +16,11 @@ BARE_LOT = re.compile(r'(?<=[리동가])\d{1,4}(?:-\d{1,4})?(?!\d)')
 RECORD_KINDS = ('public_catalog', 'web', 'web_capture')
 MAX_OCCURRENCES = 12
 # Counting, time and school units: a number followed by one of these is not a lot number.
-UNIT_TAIL = re.compile(
-    r' ?(?:페이지|학년|호선|번째|가구|반|년|월|일|시|분|명|개|세|살|층|차|회(?!전)|권|쪽|대)'
-    r'(?=$|[\s?.,!]|이|가|은|는|을|를|에|만|씩|쯤|간|때|전|후|정도|동안)')
+_UNITS = r'(?:페이지|학년|호선|번째|가구|반|년|월|일|시|분|명|개|세|살|층|차|회(?!전)|권|쪽|대)'
+# Attached to the number ('3-4명이'): a particle or time word may follow. After one space ('3-4 명'):
+# the unit must be a whole word, so '523-29 일은' or ' 시가' (a lot, then a noun) keep the anchor.
+UNIT_ATTACHED = re.compile(_UNITS + r'(?=$|[\s?.,!]|이|가|은|는|을|를|에|만|씩|쯤|간|때|전|후|정도|동안)')
+UNIT_SPACED = re.compile(r' ' + _UNITS + r'(?=$|[\s?.,!])')
 # '의' and '도' are not tails: '명의' (in the name of) and '년도' (fiscal year) follow real lots too.
 
 
@@ -29,7 +31,7 @@ def anchors(question):
         before = question[:match.start()].rstrip()
         after = question[match.end():]
         lstripped = after.lstrip()
-        if lstripped.startswith('번지') or (before.endswith(tuple(PLACE_BEFORE)) and not UNIT_TAIL.match(after)):
+        if lstripped.startswith('번지') or (before.endswith(tuple(PLACE_BEFORE)) and not (UNIT_ATTACHED.match(after) or UNIT_SPACED.match(after))):
             found.append(match.group())
     return list(dict.fromkeys(found))
 
