@@ -668,3 +668,31 @@ def test_the_not_found_limit_is_dropped_only_right_after_a_records_not_found_sen
     assert '약수터 위치에 대해서는 제가 가진 기록에서 찾지 못했어요.' in kept
     kept = fv.plain('이장 번호는 제가 가진 기록에서 확인되지 않았어요. 여민루는 누각이에요. ' + limit, 'answer', '다온')
     assert '약수터 위치에 대해서는' in kept
+
+
+# --- Task 11: starter answers ------------------------------------------------------------------------
+
+BUTTONS = [('아루', '여민루는 어떤 곳인가요?', 'aru_yeominru'), ('아루', '아산1리의 옛 풍경을 들려주세요.', 'aru_old_scenes'),
+           ('다온', '마을 주민의 기억을 어떻게 모았나요?', 'daon_how_collected'),
+           ('다온', '기록집에는 어떤 이야기가 담겨 있나요?', 'daon_book_contents')]
+
+
+@pytest.mark.parametrize('persona,question,key', BUTTONS)
+def test_starter_answer_matches_its_own_persona_only(persona, question, key):
+    other = '다온' if persona == '아루' else '아루'
+    assert fv.starter_answer(question, persona)[0] == key
+    assert fv.starter_answer('  ' + question.rstrip('.?') + ' ?! ', persona)[0] == key
+    assert fv.starter_answer(question, other) is None
+    assert fv.starter_answer(question + ' 자세히', persona) is None
+    assert fv.starter_answer('음 ' + question, persona) is None
+
+
+@pytest.mark.parametrize('bad', [None, 5, '', [], b'x'])
+def test_starter_answer_never_raises(bad):
+    assert fv.starter_answer(bad, '아루') is None and fv.starter_answer('여민루는 어떤 곳인가요?', bad) is None
+
+
+@pytest.mark.parametrize('persona,question,key', BUTTONS)
+def test_plain_wording_leaves_starter_answers_alone(persona, question, key):
+    text = fv.starter_answer(question, persona)[1]
+    assert fv.plain(text, 'answer', persona) == text

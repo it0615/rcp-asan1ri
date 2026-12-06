@@ -983,3 +983,49 @@ def test_second_value_error_propagates_and_switch_off_calls_once(monkeypatch):
     env(monkeypatch, '')
     backend, _, _, error = run_raises([ValueError('x'), 'stop'])
     assert isinstance(error, ValueError) and backend.budgets == [600]
+
+
+# --- Task 11 -----------------------------------------------------------------------------------------
+
+STARTERS = [('아루', '여민루는 어떤 곳인가요?', 'aru_yeominru'), ('다온', '기록집에는 어떤 이야기가 담겨 있나요?', 'daon_book_contents')]
+
+
+@pytest.mark.parametrize('persona,question,key', STARTERS)
+@pytest.mark.parametrize('on', ['starter_answers', 'starter_answers,' + ALL])
+def test_starter_button_answers_without_the_pipeline(monkeypatch, persona, question, key, on):
+    env(monkeypatch, on)
+    inner = Inner()
+    session = {'persona': persona, 'turns': [{'question': 'x', 'answer': 'y', 'citations': [{'id': 'E'}]}],
+               'offer': {'question': 'q', 'answer': 'y', 'n': 1}}
+    result = VisitorGuide(inner).ask(question, session, persona=persona)
+    assert inner.calls == [] and inner.planned == []
+    assert result['mode'] == 'answer' and result['items'] == [] and result['media'] == []
+    assert result['retrieval_trace']['starter_answer'] == key and 'starter_answers' in result['retrieval_trace']['switches']
+    assert result['answer'] == first_visit.starter_answer(question, persona)[1]
+    assert [t['question'] for t in session['turns']] == ['x', question] and session['turns'][-1]['citations'] == []
+    assert 'offer' not in session
+    json.dumps(result)
+
+
+def test_starter_history_is_capped(monkeypatch):
+    env(monkeypatch, 'starter_answers')
+    turns = [{'question': str(i), 'answer': 'a', 'citations': []} for i in range(8)]
+    session = {'persona': '아루', 'turns': turns}
+    VisitorGuide(Inner()).ask('여민루는 어떤 곳인가요?', session, persona='아루')
+    assert len(session['turns']) == 8 and session['turns'][0]['question'] == '1'
+
+
+@pytest.mark.parametrize('on', ['', 'quick_replies'])
+def test_starter_text_goes_to_the_pipeline_when_the_switch_is_off(monkeypatch, on):
+    env(monkeypatch, on)
+    inner = Inner()
+    result = VisitorGuide(inner).ask('여민루는 어떤 곳인가요?', {}, persona='아루')
+    assert inner.calls == ['여민루는 어떤 곳인가요?'] and 'starter_answer' not in result['retrieval_trace']
+
+
+@pytest.mark.parametrize('persona,question', [('다온', '여민루는 어떤 곳인가요?'), ('아루', '여민루는 어떤 곳인가요? 더 알려줘')])
+def test_other_persona_or_extra_words_go_to_the_pipeline(monkeypatch, persona, question):
+    env(monkeypatch, 'starter_answers')
+    inner = Inner()
+    VisitorGuide(inner).ask(question, {}, persona=persona)
+    assert inner.calls == [question]

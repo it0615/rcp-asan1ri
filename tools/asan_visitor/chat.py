@@ -919,6 +919,20 @@ class VisitorGuide:
         history = [{k: t[k] for k in ('question', 'answer', 'source_request') if k in t} for t in previous]
         accepted = None
         offered = was_quick = None
+        if 'starter_answers' in on:
+            starter = first_visit.starter_answer(question, name)
+            if starter and isinstance(graph, bool):
+                if session is not None:
+                    session.update(persona=name, turns=[*previous[-(archive.HISTORY_TURNS - 1):],
+                                                        {'question': question.strip(), 'answer': starter[1], 'citations': []}])
+                    session.pop('offer', None)
+                    session.pop('quick', None)
+                return {'persona': name, 'mode': 'answer', 'answer': starter[1], 'items': [], 'media': [],
+                        'retrieval_trace': {'switches': on, 'starter_answer': starter[0], 'packet_ids': [],
+                                            'writer_eligible': [], 'rejected_out_of_packet_claims': 0,
+                                            'presentation': {'request': 'text', 'map': 'none', 'photo': 0},
+                                            'followup_run': {'generator_calls': [], 'raw_trace_saved': False},
+                                            'elapsed_seconds': 0.0}}
         if 'quick_replies' in on:
             offered = self._offer(session, previous)
             was_quick = self._was_quick(session, previous)

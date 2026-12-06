@@ -3,7 +3,7 @@ import os
 NAMES = frozenset({'narrator_release', 'scene_followup_only', 'scene_tied_documents',
                    'anchor_row', 'adjacent_utterances', 'graph_off',
                    'quick_replies', 'story_variety', 'elaborate_previous', 'plain_wording',
-                   'retry_unfinished'})
+                   'retry_unfinished', 'starter_answers'})
 
 
 def active():
