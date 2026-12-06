@@ -16,7 +16,6 @@ from tools.asan_ontology.archive_path import archive_path
 from tools.asan_ontology_followup.chat import GROUP_NOTE, STAGE, open_followup
 
 CURRENT = ContextVar('visitor_turn')
-RETRY_BUDGET = 1000
 
 
 def _enabled(name):
@@ -752,13 +751,17 @@ class VisitorWriter:
         resident_refs = {span['ref'] for group in groups for span in group['spans']
                          if group['metadata']['use']=='reviewed_resident' and group['metadata']['role']=='resident'}
         base_prompt = messages[0]['content']
-        if quotable and quotable == resident_refs:
-            content = json.dumps(payload,ensure_ascii=False)
-        else:
+        full_view = bool(quotable and quotable == resident_refs)
+        if not full_view:
             base_prompt = base_prompt.removesuffix('\n'+GROUP_NOTE)+'\n'+CONTEXT_NOTE
-            content = json.dumps(compact_context(payload),ensure_ascii=False,separators=(',',':'))
+
+        def render(body):
+            if full_view:
+                return json.dumps(body,ensure_ascii=False)
+            return json.dumps(compact_context(body),ensure_ascii=False,separators=(',',':'))
+        content = render(payload)
         enriched = [{'role':'system','content':base_prompt+prompt}, {'role':'user','content':content}]
-        retry = _enabled('retry_unfinished') and max_tokens < RETRY_BUDGET
+        retry = _enabled('retry_unfinished')
         try:
             text, finish = self.backend.generate_json(enriched,schema,max_tokens)
             reason = None if finish=='stop' else str(finish)
@@ -767,9 +770,18 @@ class VisitorWriter:
                 raise
             text, finish, reason = '', None, type(error).__name__
         if reason and retry:
-            # The draft was cut off or the generator refused it: one more try, same messages and schema, a larger budget.
-            turn['generation_retry'] = {'budget': RETRY_BUDGET, 'error': reason}
-            text, finish = self.backend.generate_json(enriched,schema,RETRY_BUDGET)
+            # The prompt probably overflowed the context: one more try with the same instruction, schema and
+            # budget, but a smaller data payload. Refs keep their numbers; a claim that cites a dropped ref is
+            # rejected by the ordinary out-of-packet check because `quotable` shrinks with the sources.
+            small, groups = _shrink_payload(payload, groups, use, anchor_spans)
+            quotable = {span['ref'] for group in groups for span in group['spans']
+                        if group['metadata']['use'] in archive._LABELS}
+            turn['writer_refs'] = sorted(quotable)
+            turn['generation_retry'] = {'error': reason, 'sources_before': len(payload['sources']),
+                                        'sources_after': len(small['sources']),
+                                        'dialogue_turns_after': len(small.get('recent_dialogue') or [])}
+            retried = [enriched[0], {'role':'user','content':render(small)}]
+            text, finish = self.backend.generate_json(retried,schema,max_tokens)
         if finish!='stop':
             return text, finish
         draft = json.loads(text)
@@ -813,6 +825,30 @@ class VisitorWriter:
             else:
                 draft[field]=strip_reference_parentheses(draft[field])
         return json.dumps(draft,ensure_ascii=False), finish
+
+
+def _shrink_payload(payload, groups, use, anchor_spans):
+    """The same payload with the last 2 dialogue turns (answers cut to 150 characters), the first 60% of the source
+    entries (pinned and oral-episode refs always kept) and only the episodes whose refs are all still there."""
+    entries = payload['sources']
+    episodes = payload.get('oral_episodes') or []
+    pinned = set(use or ()) | set(anchor_spans or ())
+    for episode in episodes:
+        pinned.update(part['ref'] for part in episode.get('parts', ()))
+        pinned.update(episode.get('anchor_refs', ()))
+    first = -(-len(entries) * 6 // 10)
+    keep = [g for i, g in enumerate(entries) if i < first or any(span['ref'] in pinned for span in g['spans'])]
+    present = {span['ref'] for g in keep for span in g['spans']}
+    dialogue = []
+    for turn in (payload.get('recent_dialogue') or [])[-2:]:
+        if isinstance(turn, dict) and isinstance(turn.get('answer'), str):
+            turn = {**turn, 'answer': turn['answer'][:150]}
+        dialogue.append(turn)
+    small = {**payload, 'sources': keep, 'recent_dialogue': dialogue}
+    if 'oral_episodes' in payload:
+        small['oral_episodes'] = [e for e in episodes if all(p['ref'] in present for p in e.get('parts', ()))
+                                  and all(r in present for r in e.get('anchor_refs', ()))]
+    return small, keep
 
 
 class SourcePlanningError(Exception):

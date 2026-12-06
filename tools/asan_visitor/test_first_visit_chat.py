@@ -921,17 +921,17 @@ def run_cut(finishes):
     return backend, turn, out
 
 
-def test_retry_unfinished_retries_once_with_a_larger_budget(monkeypatch):
+def test_retry_unfinished_retries_once_with_the_same_budget(monkeypatch):
     env(monkeypatch, 'retry_unfinished')
     backend, turn, out = run_cut(['length', 'stop'])
-    assert backend.budgets == [600, 1000] and out[1] == 'stop'
-    assert turn['generation_retry'] == {'budget': 1000, 'error': 'length'}
+    assert backend.budgets == [600, 600] and out[1] == 'stop'
+    assert turn['generation_retry'] == {'error': 'length', 'sources_before': 0, 'sources_after': 0, 'dialogue_turns_after': 0}
 
 
 def test_retry_unfinished_gives_up_after_the_second_failure(monkeypatch):
     env(monkeypatch, 'retry_unfinished')
     backend, turn, out = run_cut(['length', 'length'])
-    assert backend.budgets == [600, 1000] and out[1] == 'length'
+    assert backend.budgets == [600, 600] and out[1] == 'length'
 
 
 def test_no_retry_when_the_first_draft_finished_or_the_switch_is_off(monkeypatch):
@@ -972,14 +972,14 @@ def run_raises(script):
 def test_retry_fires_when_the_generator_raises_value_error(monkeypatch):
     env(monkeypatch, 'retry_unfinished')
     backend, turn, out, error = run_raises([ValueError('x'), 'stop'])
-    assert error is None and backend.budgets == [600, 1000] and out[1] == 'stop'
-    assert turn['generation_retry'] == {'budget': 1000, 'error': 'ValueError'}
+    assert error is None and backend.budgets == [600, 600] and out[1] == 'stop'
+    assert turn['generation_retry']['error'] == 'ValueError'
 
 
 def test_second_value_error_propagates_and_switch_off_calls_once(monkeypatch):
     env(monkeypatch, 'retry_unfinished')
     backend, _, _, error = run_raises([ValueError('x'), ValueError('y')])
-    assert isinstance(error, ValueError) and backend.budgets == [600, 1000]
+    assert isinstance(error, ValueError) and backend.budgets == [600, 600]
     env(monkeypatch, '')
     backend, _, _, error = run_raises([ValueError('x'), 'stop'])
     assert isinstance(error, ValueError) and backend.budgets == [600]
@@ -1029,3 +1029,76 @@ def test_other_persona_or_extra_words_go_to_the_pipeline(monkeypatch, persona, q
     inner = Inner()
     VisitorGuide(inner).ask(question, {}, persona=persona)
     assert inner.calls == [question]
+
+
+class Recording:
+    """Fails once, then answers with claims citing refs 1 and 5."""
+
+    def __init__(self, first):
+        self.first, self.calls = first, []
+
+    def generate_json(self, messages, schema, max_tokens):
+        self.calls.append((messages, schema, max_tokens))
+        if len(self.calls) == 1:
+            if isinstance(self.first, Exception):
+                raise self.first
+            return '', self.first
+        claims = [{'text': '가', 'support': [{'ref': 1, 'quote': '본문1'}]}, {'text': '나', 'support': [{'ref': 5, 'quote': '본문5'}]}]
+        return json.dumps({'action': 'answer', 'claims': claims, 'missing': '', 'clarification': ''}), 'stop'
+
+
+def run_overflow(first, on='retry_unfinished'):
+    from tools.asan_visitor.test_scene_scope import group as make_group
+    sources = [make_group(1, True), make_group(2, True), make_group(3), make_group(4), make_group(5)]
+    dialogue = [{'question': f'q{i}', 'answer': '가' * 400} for i in range(4)]
+    data = {'question': 'q', 'recent_dialogue': dialogue, 'oral_episodes': [], 'sources': sources}
+    turn = base_turn([on] if on else [], photos=[], regular_refs=5, scene_refs=[[] for _ in range(5)],
+                     scene_ids=[set() for _ in range(5)], scene_texts=['']*5, document_refs=[3, 4], document_names={3: [], 4: []},
+                     photo_refs={}, families={**FAMILIES, 1: 'project_interview', 2: 'project_interview'},
+                     span_origins={n: (f'E{n}', 'r', 0) for n in range(1, 6)}, scope=SourceRequest((), (), '주제', 0))
+    backend = Recording(first)
+    token = CURRENT.set(turn)
+    try:
+        out = VisitorWriter(backend).generate_json(
+            [{'role': 'system', 'content': 'instr'}, {'role': 'user', 'content': json.dumps(data)}], base._DRAFT, 600)
+    finally:
+        CURRENT.reset(token)
+    return backend, turn, out
+
+
+def _payload(call):
+    body = json.loads(call[0][1]['content'])
+    return body
+
+
+@pytest.mark.parametrize('first', ['length', ValueError('overflow')])
+def test_the_retry_sends_a_smaller_payload_with_the_same_refs_instruction_schema_and_budget(monkeypatch, first):
+    env(monkeypatch, 'retry_unfinished')
+    backend, turn, out = run_overflow(first)
+    assert len(backend.calls) == 2
+    (m1, s1, b1), (m2, s2, b2) = backend.calls
+    assert b1 == b2 == 600 and s1 is s2 and m1[0] == m2[0]
+    one, two = _payload(backend.calls[0]), _payload(backend.calls[1])
+
+    def refs(body):
+        sources = body['sources']
+        return [w[0] for g in sources for w in g[2]] if body.get('source_metadata') else [s['ref'] for g in sources for s in g['spans']]
+    assert refs(one) == [1, 2, 3, 4, 5] and refs(two) == [1, 2, 3]
+    assert len(one['recent_dialogue']) == 4 and len(two['recent_dialogue']) == 2
+    assert all(len(t['answer']) == 150 for t in two['recent_dialogue']) and two['question'] == one['question']
+    trace = turn['generation_retry']
+    assert trace['sources_before'] == 5 and trace['sources_after'] == 3 and trace['dialogue_turns_after'] == 2
+
+
+def test_a_retried_claim_citing_a_dropped_ref_is_rejected(monkeypatch):
+    env(monkeypatch, 'retry_unfinished')
+    backend, turn, out = run_overflow('length')
+    claims = json.loads(out[0])['claims']
+    assert [c['support'][0]['ref'] for c in claims] == [1] and turn['rejected_claims'] == 1
+    assert turn['writer_refs'] == [1, 2, 3] or turn['writer_refs'] == [1, 2]
+
+
+def test_a_retry_that_fails_again_gives_up_and_off_sends_one_call(monkeypatch):
+    env(monkeypatch, '')
+    backend, turn, out = run_overflow('length', on='')
+    assert len(backend.calls) == 1 and out[1] == 'length' and 'generation_retry' not in turn
