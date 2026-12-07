@@ -30,6 +30,8 @@ Windows에서는 가상환경 Python 경로로 `.venv\Scripts\python.exe`를 사
 
 | 경로 | 역할 |
 | --- | --- |
+| [tools/asan_visitor/](tools/asan_visitor/) | 현재 공개 서비스의 방문객 안내 계층: 인용 범위, 빠른 응대, 이야기 선택, 쉬운 표현, 스위치와 테스트 |
+| [tools/asan_ontology/](tools/asan_ontology/), `tools/graphrag_*/` | 근거 그래프 구축, 검색, 답변 초안과 검증 |
 | [tools/persona_chat/](tools/persona_chat/) | FastAPI 진입점, 질문 해석, 그래프 검색, 근거 검증, 대화 상태 |
 | [tools/persona_chat/public_static/](tools/persona_chat/public_static/) | 챗봇 직접 접속 화면의 HTML·CSS·JavaScript |
 | [tests/](tests/) | 합성 자료를 쓰는 질문·근거·형식 검증 |
