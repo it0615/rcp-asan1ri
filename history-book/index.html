@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f2e9">
+  <meta name="description" content="아산1리 마을기억 기록집 『기억: 이음 충남』을 전자책으로 읽어 보세요.">
+  <link rel="icon" href="../assets/memory-seal.svg" type="image/svg+xml">
+  <title>기억: 이음 충남 · 아산1리 마을기억 기록집 | PAISE Lab</title>
+  <link rel="stylesheet" href="reader.css?v=6">
+  <link rel="stylesheet" href="narration.css?v=1">
+  <script src="paper-curl.js?v=2" defer></script>
+  <script src="narration.js?v=1" defer></script>
+  <script src="reader.js?v=7" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="home" href="../?chat=10" aria-label="지역혁신 RCP 홈"><b>RCP</b><span>프로젝트 홈</span></a>
+    <div class="title"><p>아산1리 마을기억 기록집</p><h1>기억: 이음 충남</h1></div>
+    <div class="header-tools">
+      <button id="toggle-reader-chat" class="tool" type="button" aria-controls="reader-chat" aria-expanded="false" aria-label="마을 챗봇 열기">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 3.5h-13v10h3v3l4-3h6z"/></svg><span>챗봇</span>
+      </button>
+      <button id="open-contents" class="tool" type="button" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h2m3 0h9M3 10h2m3 0h9M3 15h2m3 0h9"/></svg> 차례
+      </button>
+    </div>
+  </header>
+  <div class="reader-workspace">
+    <main id="main">
+      <noscript>전자책을 읽으려면 브라우저에서 자바스크립트를 켜 주세요.</noscript>
+      <div class="stage" id="stage" aria-label="기록집 본문">
+        <div class="sheets" id="sheets" aria-busy="true"></div>
+        <p id="loading" role="status">기록집을 준비하고 있습니다.</p>
+      </div>
+      <div id="narration-home" hidden></div>
+      <div class="controls" id="controls" hidden>
+        <div class="view-controls">
+          <button id="layout" class="tool" type="button" aria-label="두 쪽 보기" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4c-2-1-5-1-8-1v13c3 0 6 0 8 1 2-1 5-1 8-1V3c-3 0-6 0-8 1Zm0 0v13"/></svg><span>두 쪽 보기</span></button>
+          <button id="enlarge" class="tool" type="button" aria-haspopup="dialog"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4M6 8.5h5m-2.5-2.5v5"/></svg>확대</button>
+        </div>
+        <nav class="navigation" aria-label="페이지 이동">
+          <button class="turn" id="previous" type="button" aria-label="이전 쪽" title="이전 쪽 (←)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+          <label class="jump">
+            <span class="sr-only">이동할 페이지</span>
+            <select id="page-select"></select>
+            <span class="counter" aria-hidden="true"><strong id="current">앞표지</strong> <span id="total"></span><i></i></span>
+          </label>
+          <button class="turn" id="next" type="button" aria-label="다음 쪽" title="다음 쪽 (→)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
+        </nav>
+        <p class="place" id="place"></p>
+      </div>
+      <p class="sr-only" id="announcement" aria-live="polite" aria-atomic="true"></p>
+    </main>
+    <dialog id="reader-chat" aria-labelledby="reader-chat-title">
+      <header class="chat-panel-bar">
+        <h2 id="reader-chat-title">마을 챗봇</h2>
+        <button id="close-reader-chat" class="close" type="button" aria-label="마을 챗봇 닫기">닫기</button>
+      </header>
+      <iframe id="reader-chat-frame" title="아루·다온과 대화하기" data-src="../chat-bot/?embed=1&amp;persona=aru&amp;v=10"></iframe>
+    </dialog>
+  </div>
+
+  <dialog id="contents" class="contents" aria-labelledby="contents-title">
+    <header class="dialog-bar"><h2 id="contents-title">차례</h2><button class="close" data-close type="button">닫기</button></header>
+    <nav id="chapters" aria-label="기록집 차례"></nav>
+  </dialog>
+
+  <dialog id="enlarged" class="enlarged" aria-labelledby="detail-title">
+    <header class="dialog-bar">
+      <h2 id="detail-title">확대 보기</h2>
+      <div class="detail-tools">
+        <label><span class="sr-only">페이지 배율</span><select id="zoom"><option value="1">화면 맞춤</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option></select></label>
+        <button class="close" data-close type="button">닫기</button>
+      </div>
+    </header>
+    <div id="magnifier" class="magnifier" tabindex="0" aria-label="확대된 페이지"><img id="detail-image" alt=""></div>
+    <div id="detail-narration"></div>
+    <details id="transcript" hidden><summary>본문 텍스트</summary><p></p></details>
+  </dialog>
+</body>
+</html>

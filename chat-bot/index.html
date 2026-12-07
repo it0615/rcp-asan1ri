@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f1e8">
+  <meta name="description" content="아산1리의 기억지기 아루, 이야기지기 다온과 마을의 장소와 이웃에 대해 대화해 보세요.">
+  <title>아루·다온과 대화하기 · 기억: 이음 충남 | PAISE Lab</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/memory-seal.svg">
+  <link rel="stylesheet" href="../site.css?v=3">
+  <link rel="stylesheet" href="../chat/chat.css?v=10">
+  <script src="../chat/chat.js?v=10" defer></script>
+</head>
+<body class="rcp-site">
+  <a class="skip-link" href="#main">본문 바로가기</a>
+  <header class="site-header site-shell">
+    <a class="site-brand" href="../?chat=10" aria-label="기억: 이음 충남 홈">
+      <img src="../assets/memory-seal.svg" width="36" height="36" alt="">
+      <span>기억: 이음 충남</span>
+    </a>
+    <nav class="site-nav" aria-label="주요 메뉴">
+      <a href="../?chat=10#chapters">차례</a>
+      <a href="../history-book/?chat=10">기록집</a>
+      <a href="../gallery/">전시관</a>
+      <a href="../output/">산출물</a>
+      <span aria-current="page">마을 챗봇</span>
+    </nav>
+  </header>
+  <main class="site-shell site-columns layout" id="main">
+    <aside class="guide-selection">
+      <p class="guide-location">충남 아산시 영인면 아산1리</p>
+      <h1>아루·다온과<br class="desktop-break"> <em>이야기하기</em></h1>
+      <fieldset>
+        <legend>대화할 이웃 선택</legend>
+        <div class="people">
+          <label class="person" data-who="aru">
+            <input type="radio" name="persona" value="aru" checked>
+            <img src="../assets/characters/aru.webp" alt="" width="60" height="75">
+            <span class="identity"><strong>아루</strong><span>기억지기</span><span class="person-topic">옛 사진과 마을 풍경</span></span>
+            <span class="choice-mark" aria-hidden="true"></span>
+          </label>
+          <label class="person" data-who="daon">
+            <input type="radio" name="persona" value="daon">
+            <img src="../assets/characters/daon.webp" alt="" width="60" height="75">
+            <span class="identity"><strong>다온</strong><span>이야기지기</span><span class="person-topic">주민의 말과 일상</span></span>
+            <span class="choice-mark" aria-hidden="true"></span>
+          </label>
+        </div>
+      </fieldset>
+    </aside>
+    <section class="conversation" aria-labelledby="conversation-title" data-persona="aru">
+      <div class="conversation-header">
+        <div class="header-name">
+          <h2 id="conversation-title">아루와 대화</h2>
+          <p id="guide-role">마을의 옛 풍경을 살피는 기억지기</p>
+        </div>
+        <span class="ai-label">AI 마을 안내자</span>
+      </div>
+      <div class="transcript" id="transcript" tabindex="0" role="region" aria-label="대화 기록">
+        <div class="welcome">
+          <img id="portrait" src="../assets/characters/aru.webp" width="100" height="125" alt="">
+          <div><h3 id="hello"></h3><p id="introduction"></p></div>
+        </div>
+        <div class="starters" id="starters" aria-label="추천 질문"></div>
+        <div id="messages" role="log" aria-label="대화 내용" aria-live="polite" aria-relevant="additions"></div>
+        <div role="status" aria-atomic="true">
+          <div class="typing-indicator" hidden>
+            <img class="thinking-avatar" src="../assets/characters/aru-thinking.webp" width="48" height="60" alt="">
+            <div class="typing-copy">
+              <strong class="typing-label"></strong>
+              <span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <form id="chat">
+        <div id="feedback"><p id="status" role="status"></p><button type="button" id="retry" hidden>다시 보내기</button><a id="direct-chat" hidden></a></div>
+        <label class="visually-hidden" for="question">이웃에게 보낼 질문</label>
+        <div class="input-row">
+          <textarea id="question" name="message" required rows="2" maxlength="1000" placeholder="아루에게 질문을 남겨 보세요."></textarea>
+          <button id="send" type="submit">보내기</button>
+        </div>
+      </form>
+      <noscript><p>대화 기능을 사용하려면 브라우저에서 자바스크립트를 켜 주세요.</p></noscript>
+    </section>
+  </main>
+  <footer class="site-footer site-shell"><span>지역혁신 RCP</span><span>충남 농촌마을 AI 디지털 기억복원 프로그램</span></footer>
+</body>
+</html>
